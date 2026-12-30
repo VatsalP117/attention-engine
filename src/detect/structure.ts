@@ -73,7 +73,7 @@ export const dependencies: Check = c => {
     title: deps.length === 1 ? `It added a package: ${deps[0]!.name}` : `It added ${deps.length} packages`,
     why: deps.length === 1 ? `${live.length ? 'It ships with your product' : 'It is used while developing'}, and you did not ask for it.` : `${list(deps.map(d => d.name), 4)}. You did not ask for ${deps.length === 2 ? 'either' : 'any'} of them.`,
     rule: { label: 'No new packages without asking' },
-    fix: { label: 'Do it without', note: `Remove ${list(deps.map(d => d.name), 8)} and do the same thing with what the project already has.` },
+    fix: { label: 'Do without it', note: `Remove ${list(deps.map(d => d.name), 8)} and do the same thing with what the project already has.` },
     accept: { label: deps.length === 1 ? 'Keep it' : 'Keep them' },
   })]
 }
@@ -224,18 +224,18 @@ const AREAS: [string, RegExp, RegExp][] = [
 ]
 
 export const areas: Check = c => {
-  if (!c.session || !c.brief.says) return []
+  if (!c.strict && (!c.session || !c.brief.says)) return []
   const real = c.files.filter(f => f.status === 'modified' && !f.binary && !isTest(f.path) && !isDoc(f.path) && !isGenerated(f.path))
   const total = c.files.filter(f => !isGenerated(f.path) && !isTest(f.path)).length
   return AREAS.flatMap(([name, path, words]) => {
     const hit = real.filter(f => path.test(f.path) && !/\.([jt]sx|vue|svelte|css|json|snap)$/.test(f.path) && !/(^|\/)(emails?|templates|locales|i18n)\//.test(f.path) && !(/sign-in|billing/.test(name) && !isSource(f.path)))
     // When most of the change is in one place, that place is the task.
-    if (!hit.length || hit.length * 3 > total || c.brief.mentions(words) || hit.some(f => c.brief.mentions(base(f.path).replace(/\.\w+$/, '')))) return []
+    if (!hit.length || (!c.strict && hit.length * 3 > total) || c.brief.mentions(words) || hit.some(f => c.brief.mentions(base(f.path).replace(/\.\w+$/, '')))) return []
     const ls = hit.flatMap(f => [...spots([f], '+'), ...spots([f], '-')].filter(s => s.line.text.trim() && !/^\s*(import|from|\/\/|\/?\*|#|[}{)\]]*,?$)/.test(s.line.text)))
     if (!ls.length) return []
     const first = groupBy(ls, s => s.file)
     return [finding({
-      kind: 'area', subject: name, weight: 54, spots: [...first.values()].flatMap(x => x.slice(0, 4)),
+      kind: 'area', subject: name, weight: 54, files: hit.map(f => f.path), spots: [...first.values()].flatMap(x => x.slice(0, 4)),
       title: `It changed ${name}`, why: `You did not mention ${name}. It edited ${list(hit.map(f => base(f.path)))} on the way to something else.`,
       rule: { label: `Leave ${name} alone unless I say so`, subject: name },
       fix: { label: 'Put it back', note: `Undo the edits to ${list(hit.map(f => f.path), 6)}. They were not part of the task.`, restore: hit.map((f): Restore => ({ path: f.path })) },
@@ -255,7 +255,7 @@ export const filesDeleted: Check = c => {
   if (!real.length) return []
   const lines = real.reduce((n, f) => n + f.removed, 0)
   return [finding({
-    kind: 'files-deleted', weight: 56,
+    kind: 'files-deleted', weight: 56, files: real.map(f => f.path),
     excerpts: real.slice(0, 2).map(f => ({ file: f.path, lines: f.hunks[0]!.lines.slice(0, 5).map((l, i) => ({ ...l, hit: i === 0 })) })),
     title: real.length === 1 ? `It deleted ${base(real[0]!.path)}` : `It deleted ${real.length} files`,
     why: `${real.length === 1 ? `${lines} lines` : `${list(real.map(f => base(f.path)))}, ${lines} lines in all`}. You did not ask for that, and the code was not moved anywhere else.`,

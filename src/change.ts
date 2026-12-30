@@ -15,6 +15,8 @@ export type Change = {
   files: FileDiff[]
   brief: Brief
   session?: Session
+  /** Judge the change alone, as a pipeline must: nothing is excused by a prompt. */
+  strict?: boolean
   before(path: string): string
   after(path: string): string
   /** Paths in the repository before and after. */
@@ -32,7 +34,7 @@ function notes(root: string, base: string, prompts: string[]): string[] {
 }
 
 export function makeChange(root: string, base: string, now: string, session?: Session, extra: string[] = []): Change {
-  const files = parseDiff(rawDiff(root, base, now))
+  const files = parseDiff(rawDiff(root, base, now)).filter(f => !f.path.startsWith('.stickout/'))
   const old = new Map<string, string>(), cur = new Map<string, string>()
   const read = (cache: Map<string, string>, tree: string) => (path: string) => {
     if (!cache.has(path)) cache.set(path, fileAt(root, tree, path) ?? '')
@@ -46,6 +48,8 @@ export function makeChange(root: string, base: string, now: string, session?: Se
     had: list(root, base), has: list(root, now),
   }
 }
+
+export const strictly = (c: Change): Change => ({ ...c, brief: new Brief([]), strict: true })
 
 /** Many files from one tree in a single git call. */
 export function readMany(root: string, tree: string, paths: string[], limit = 24_000_000): Map<string, string> {

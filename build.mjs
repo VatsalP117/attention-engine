@@ -1,7 +1,7 @@
 import { build } from 'esbuild'
-import { chmodSync } from 'node:fs'
+import { chmodSync, readFileSync } from 'node:fs'
 
-const page = await build({ entryPoints: ['src/ui/page.ts'], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false })
+const page = await build({ entryPoints: ['src/ui/page.ts'], bundle: true, minify: true, format: 'esm', target: 'es2022', write: false })
 await build({
   entryPoints: ['src/cli.ts'],
   outfile: 'dist/stickout.mjs',
@@ -11,7 +11,7 @@ await build({
   format: 'esm',
   banner: { js: '#!/usr/bin/env node' },
   loader: { '.html': 'text', '.css': 'text', '.woff2': 'base64' },
-  define: { PAGE_JS: JSON.stringify(page.outputFiles[0].text) },
+  define: { PAGE_JS: JSON.stringify(page.outputFiles[0].text), VERSION: JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version) },
   logLevel: 'warning',
 })
 chmodSync('dist/stickout.mjs', 0o755)

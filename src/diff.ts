@@ -60,15 +60,19 @@ export function undoRun(text: string, file: FileDiff, at: { hunk: number; from: 
   if (!h) return null
   const now = text.split('\n')
   const side = (ls: Line[], drop: '+' | '-') => ls.filter(l => l.t !== drop).map(l => l.text)
-  const before = side(h.lines.slice(Math.max(0, at.from - 3), at.from), '-')
-  const after = side(h.lines.slice(at.to, at.to + 3), '-')
   const run = h.lines.slice(at.from, at.to)
-  const want = [...before, ...side(run, '-'), ...after]
-  const put = [...before, ...side(run, '+'), ...after]
-  const guess = h.newStart - 1 + side(h.lines.slice(0, at.from), '-').length - before.length
-  const hits: number[] = []
-  for (let i = 0; i + want.length <= now.length; i++) if (want.every((w, k) => now[i + k] === w)) hits.push(i)
-  if (!hits.length || !want.length) return null
-  const best = hits.reduce((a, b) => Math.abs(b - guess) < Math.abs(a - guess) ? b : a)
-  return [...now.slice(0, best), ...put, ...now.slice(best + want.length)].join('\n')
+  // A neighbouring edit may already be undone, so fall back to less context, but then only in one possible place.
+  for (const ctx of [3, 2, 1, 0]) {
+    const before = side(h.lines.slice(Math.max(0, at.from - ctx), at.from), '-')
+    const after = side(h.lines.slice(at.to, at.to + ctx), '-')
+    const want = [...before, ...side(run, '-'), ...after]
+    const put = [...before, ...side(run, '+'), ...after]
+    const guess = h.newStart - 1 + side(h.lines.slice(0, at.from), '-').length - before.length
+    const hits: number[] = []
+    if (want.length) for (let i = 0; i + want.length <= now.length; i++) if (want.every((w, k) => now[i + k] === w)) hits.push(i)
+    if (!hits.length || (ctx < 3 && hits.length > 1)) continue
+    const best = hits.reduce((a, b) => Math.abs(b - guess) < Math.abs(a - guess) ? b : a)
+    return [...now.slice(0, best), ...put, ...now.slice(best + want.length)].join('\n')
+  }
+  return null
 }

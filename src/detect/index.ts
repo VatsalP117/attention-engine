@@ -18,6 +18,8 @@ export function detectAll(c: Change): Finding[] {
     try { out.push(...check(c)) } catch (e) { if (process.env.STICKOUT_DEBUG) throw e }
   }
   for (const f of out) {
+    // With no session to read, nobody knows what was asked for.
+    if (!c.session) f.why = f.why.replace(/,? and (?:you did not ask for (?:it|that)|nobody asked you which you want)(?=\.)/g, '').replace(/ You did not ask for (?:it|that|either of them|any of them)[^.]*\./g, '')
     f.title = mask(f.title); f.why = mask(f.why); f.fix.note = mask(f.fix.note)
     for (const e of f.excerpts) for (const l of e.lines) l.text = mask(l.text)
   }
@@ -25,10 +27,10 @@ export function detectAll(c: Change): Finding[] {
 }
 
 /** What a person should see: few, and no more than two of a kind. */
-export function top(all: Finding[], settled: ReadonlySet<string> = new Set()): Finding[] {
+export function top(all: Finding[], settled: (f: Finding) => boolean = () => false): Finding[] {
   const seen = new Map<string, number>()
   return all.filter(f => {
-    if (settled.has(f.id)) return false
+    if (settled(f)) return false
     const n = (seen.get(f.kind) ?? 0) + 1
     seen.set(f.kind, n)
     return n <= (f.weight >= 80 ? 4 : 2)

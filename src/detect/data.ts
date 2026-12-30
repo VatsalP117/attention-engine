@@ -6,6 +6,9 @@ import { isComment, isSource, isTest, lang } from '../lang.ts'
 import type { Finding } from '../types.ts'
 import { finding, groupBy, list, runAt, spots, undo, type Check, type Spot } from './kit.ts'
 
+/** One statement on one line can be taken out without touching its neighbours. */
+const whole = /^\s*(alter|drop|truncate|delete)\b[^;,]*;\s*(--.*)?$/i
+
 export const dataLoss: Check = c => {
   const out: Finding[] = []
   // A table this change also creates has nothing in it to lose.
@@ -24,7 +27,7 @@ export const dataLoss: Check = c => {
         title: col ? `It drops the column ${d.subject}` : `It wants to ${d.act}`,
         why: `${d.why} You did not ask for it.`,
         rule: { label: 'Never drop data without asking' },
-        fix: { label: 'Take that out', note: `Remove the statement in ${f.path} that would ${d.act}. Nobody asked for it. If the change needs it, ask first.`, restore: f.status === 'added' && c.after(f.path).trim().split('\n').length <= 3 ? [{ path: f.path }] : undefined },
+        fix: { label: 'Take it out', note: `Remove the statement in ${f.path} that would ${d.act}. Nobody asked for it. If the change needs it, ask first.`, restore: whole.test(s.line.text) ? [{ path: f.path, run: { hunk: s.hunk, from: s.i, to: s.i + 1 } }] : undefined },
         accept: { label: d.yes },
       }))
     }
@@ -70,7 +73,7 @@ export const hardDelete: Check = c => {
   const names = [...new Set(rest.map(h => h.what))]
   return [finding({
     kind: 'hard-delete', subject: names[0], weight: 90, door: true, spots: rest.map(h => h.s),
-    title: `It guessed: delete ${list(names)} for good`,
+    title: `It deletes ${list(names)} records for good`,
     why: `Elsewhere this project marks ${names.length === 1 ? 'these' : 'them'} as deleted and keeps the data. This removes it, and nobody asked you which you want.`,
     rule: { label: 'Never delete for good where we mark as deleted' },
     fix: { label: 'Keep the data', note: `In ${list([...new Set(rest.map(h => h.s.file.path))])}, mark ${list(names)} as deleted the way the rest of the project does. Do not delete the rows.` },

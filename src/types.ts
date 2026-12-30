@@ -38,6 +38,8 @@ export type Rule = { id: string; kind: Kind; subject?: string; label: string; si
 export type Excerpt = { file: string; lines: Line[] }
 export type Finding = {
   id: string
+  /** One per line it is about, so an answer still counts after other lines move or change. */
+  marks: string[]
   kind: Kind
   /** Narrower target within the kind: a package, a table, an area. */
   subject?: string

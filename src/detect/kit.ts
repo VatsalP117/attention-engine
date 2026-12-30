@@ -44,14 +44,16 @@ export function undo(list: Spot[], most = 14): Restore[] | undefined {
   return out.size ? [...out.values()] : undefined
 }
 
-type Draft = Omit<Finding, 'id' | 'excerpts'> & { spots?: Spot[]; excerpts?: Excerpt[] }
+type Draft = Omit<Finding, 'id' | 'marks' | 'excerpts'> & { spots?: Spot[]; excerpts?: Excerpt[]; /** Judge whole files, not lines. */ files?: string[] }
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 12)
 
 export function finding(d: Draft): Finding {
-  const { spots: list = [], excerpts: given, ...rest } = d
+  const { spots: list = [], excerpts: given, files, ...rest } = d
   const shown = given ?? excerpts(list)
-  // The name stays the same when lines move, so an answer given once still counts.
-  const key = [d.kind, d.subject ?? '', ...(list.length ? list.map(s => s.file.path + s.line.t + s.line.text.trim()) : shown.flatMap(e => [e.file, ...e.lines.map(l => l.t + l.text.trim())])), shown.length ? '' : d.title]
-  return { ...rest, id: createHash('sha256').update(key.join('\n')).digest('hex').slice(0, 12), excerpts: shown }
+  const about = files ?? (list.length ? list.map(s => s.file.path + s.line.t + s.line.text.trim()) : shown.flatMap(e => e.lines.filter(l => l.hit).map(l => e.file + l.t + l.text.trim())))
+  const marks = [...new Set((about.length ? about : [d.title]).map(x => hash(`${d.kind} ${x}`)))]
+  return { ...rest, id: hash(marks.join() + (d.subject ?? '')), marks, excerpts: shown }
 }
 
 export const count = (n: number, one: string, many = one + 's') => `${n === 1 ? (/^[aeiou]/.test(one) ? 'an' : 'a') : n} ${n === 1 ? one : many}`

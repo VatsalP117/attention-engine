@@ -39,7 +39,7 @@ export async function serve(review: Review, port = 0): Promise<{ url: string; do
     const route = `${req.method} ${url.pathname}`
     if (route === 'GET /') { clearTimeout(leaving); return send(200, 'text/html', page) }
     if (route === 'GET /api/review') { clearTimeout(leaving); return json(review.view()) }
-    if (route === 'GET /api/end') return json({ message: review.message(), receipt: receipt(review.picked, review.key), choices: review.choices().map(x => ({ title: x.title, label: x.label, did: x.did, rule: x.rule })) })
+    if (route === 'GET /api/end') return json({ message: review.message(), receipt: receipt(review.picked, review.key, review.shown), choices: review.choices().map(x => ({ title: x.title, label: x.label, did: x.did, rule: x.rule })) })
     // The page keeps this open. When it closes, for whatever reason, so does the review.
     if (route === 'GET /api/stay') {
       clearTimeout(leaving); open++

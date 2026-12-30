@@ -30,7 +30,7 @@ test('put back, undo, keep, and make a rule', () => {
   assert.equal(text(root, 'm/2.sql'), 'select 1;\nselect 2;\n')
   r.choose(id('guard-removed'), false, false)
   assert.ok(!new Review(pickChange(root)).shown.some(f => f.kind === 'guard-removed'))
-  assert.match(receipt(r.picked, r.key), /It removed a permission check \| Kept/)
+  assert.match(receipt(r.picked, r.key, r.shown), /It removed a permission check \| Kept/)
 })
 test('a file that moved on is sent back, not damaged', () => {
   const { root, r } = setup()

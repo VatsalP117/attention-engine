@@ -2,6 +2,7 @@ import type { Picked } from './change.ts'
 import { agentName } from './review.ts'
 import { readBook } from './rules.ts'
 import { load } from './state.ts'
+import type { Finding } from './types.ts'
 
 export const span = (ms: number) => {
   const s = Math.round(ms / 1000), m = Math.round(s / 60)
@@ -11,9 +12,10 @@ export const span = (ms: number) => {
 /** Someone who walks away from a question is not spending attention on it. */
 const LONGEST = 5 * 60_000
 
-export function receipt(p: Picked, key: string): string {
+export function receipt(p: Picked, key: string, shown: Finding[]): string {
   const { change: c } = p, state = load(c.root), s = c.session
   const choices = state.choices.filter(x => x.key === key)
+  const open = shown.filter(f => !choices.some(x => x.id === f.id))
   const asked = s?.questions ?? [], opened = (state.sessions[s?.id ?? '']?.doors ?? []).filter(d => d.answer)
   const human = asked.reduce((n, q) => n + Math.min(q.ms, LONGEST), 0) + (state.reviewMs[key] ?? 0)
   const lines = c.files.reduce((n, f) => n + f.added + f.removed, 0)
@@ -34,6 +36,7 @@ export function receipt(p: Picked, key: string): string {
   }
   const rules = readBook(c.root).rules
   if (rules.length) out.push(`**Rules in force:** ${rules.map(r => r.label.toLowerCase()).join('; ')}.`, '')
-  out.push(`${choices.length ? 'Nothing else stood out.' : 'Nothing stood out.'} Stickout looks for known patterns. It does not check that the code is correct.`)
+  if (open.length) out.push('**Not looked at yet**', '', ...open.map(f => `- ${cell(f.title)}`), '')
+  out.push(`${open.length ? '' : choices.length ? 'Nothing else stood out. ' : 'Nothing stood out. '}Stickout looks for known patterns. It does not check that the code is correct.`)
   return out.join('\n') + '\n'
 }

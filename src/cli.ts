@@ -57,7 +57,7 @@ async function main() {
     case 'off': return say(turnOff(root))
     case 'check': return void (process.exitCode = check(root, opt.base ?? rest[0]))
     case 'audit': return say(audit(root))
-    case 'receipt': { const p = pick(opt.base ?? rest[0]); return say(receipt(p, new Review(p).key)) }
+    case 'receipt': { const p = pick(opt.base ?? rest[0]); const r = new Review(p); return say(receipt(p, r.key, r.shown)) }
     case 'rules': {
       const { rules } = readBook(root)
       if (rest[0] === 'remove') {

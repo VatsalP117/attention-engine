@@ -16,6 +16,7 @@ function known(c: Change, tree: string): Set<string> {
   for (const [p, t] of readMany(c.root, tree, paths.slice(0, 400))) {
     if (p.endsWith('.json')) {
       const j = json(t)
+      if (j) for (const w of Object.values(j.scripts ?? {}).join(' ').match(/[@\w][\w./-]*/g) ?? []) out.add(w)
       if (j) for (const n of [j.name, ...Object.keys({ ...j.dependencies, ...j.devDependencies, ...j.peerDependencies, ...j.optionalDependencies })]) if (n) out.add(n)
     } else for (const m of t.matchAll(/[A-Za-z@][\w./-]*/g)) out.add(m[0].toLowerCase())
   }

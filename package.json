@@ -16,6 +16,7 @@
   "scripts": {
     "build": "node build.mjs",
     "types": "tsc --noEmit",
+    "prepare": "node build.mjs",
     "test": "npm run build --silent && node --test test/*.test.ts",
     "check": "npm run types && npm test"
   },

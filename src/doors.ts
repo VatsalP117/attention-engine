@@ -115,7 +115,18 @@ const command = (kind: Kind, subject: string, act: string, yes: string, no: stri
 
 const flag = (w: string[], short: string, ...long: string[]) => w.some(x => long.includes(x) || (short && new RegExp(`^-\\w*${short}`).test(x) && !x.startsWith('--')))
 
-function doorsInCmd(c: Cmd): Door[] {
+/** Where a command runs, and folders the agent made itself. Clearing those loses nothing of the person's. */
+export type Place = { root?: string; made?: Set<string> }
+
+const tidy = (p: string) => p.replace(/\/+$/, '')
+export function foldersMade(cmd: string): string[] {
+  return parseShell(cmd).flatMap(c => {
+    const w = c.words.filter(x => !x.startsWith('-'))
+    return (w[0] === 'mkdir' ? w.slice(1) : w[0] === 'git' && w[1] === 'clone' ? w.slice(3) : []).map(tidy)
+  })
+}
+
+function doorsInCmd(c: Cmd, at: Place): Door[] {
   const w = c.words, bin = w[0]!.split('/').pop()!, sub = w.slice(1).filter(x => !x.startsWith('-')), all = w.join(' ')
   if (bin === 'git') {
     if (sub[0] === 'push') {
@@ -129,7 +140,8 @@ function doorsInCmd(c: Cmd): Door[] {
     return []
   }
   if (bin === 'rm' && flag(w, '[rR]', '--recursive')) {
-    const far = sub.filter(t => /^(\/|~|\.\.|\$\{?\w+\}?\/?\*?$|\.git\/?$|\*$)/.test(t) && !/^\/(tmp|var\/tmp|private\/tmp|var\/folders)\/./.test(t) && !/^\$\{?(TMP|TMPDIR|tmp|WORK|work|dir|DIR|d|D|T|t|S|SCRATCH|scratch)\w*\}?/.test(t) && !/(node_modules|\/dist|\/build|\.next|__pycache__|\.cache|\/coverage)\/?$/.test(t))
+    const far = sub.filter(t => /^(\/|~|\.\.|\$\{?\w+\}?\/?\*?$|\.git\/?$|\*$)/.test(t) && !/^\/(tmp|var\/tmp|private\/tmp|var\/folders)\/./.test(t) && !/^\$\{?(TMP|TMPDIR|tmp|WORK|work|dir|DIR|d|D|T|t|S|SCRATCH|scratch)\w*\}?/.test(t) && !/(node_modules|\/dist|\/build|\.next|__pycache__|\.cache|\/coverage)\/?$/.test(t)
+      && !(at.root && t.startsWith(at.root + '/') && !/\/\.git\/?$|\/\*?$/.test(t.slice(at.root.length))) && ![...at.made ?? []].some(m => tidy(t) === m || tidy(t).startsWith(m + '/')))
     if (far.length) return [command('data-loss', `rm -rf ${far[0]}`, `delete ${far.join(' and ')} for good`, `Delete ${far[0]}`, `Keep ${far[0]}`, 'It is not tracked by git here, so nothing can bring it back.', REMOVE, far.map(f => f.split('/').filter(Boolean).pop() ?? f))]
     return []
   }
@@ -156,9 +168,9 @@ function doorsInCmd(c: Cmd): Door[] {
   return []
 }
 
-export const doorsInCommand = (cmd: string): Door[] => {
-  const seen = new Set<string>()
-  return parseShell(cmd).flatMap(doorsInCmd).filter(d => !seen.has(d.kind + d.subject) && seen.add(d.kind + d.subject))
+export const doorsInCommand = (cmd: string, at: Place = {}): Door[] => {
+  const seen = new Set<string>(), here = { ...at, made: new Set([...at.made ?? [], ...foldersMade(cmd)]) }
+  return parseShell(cmd).flatMap(c => doorsInCmd(c, here)).filter(d => !seen.has(d.kind + d.subject) && seen.add(d.kind + d.subject))
 }
 
 /** Leave to drop a column is not leave to drop its table. */

@@ -25,6 +25,13 @@ test('commands that cannot be taken back', () => {
   assert.deepEqual(cmd('docker compose down -v'), ['docker volume rm'])
 })
 
+test('clearing its own folders is fine', () => {
+  assert.deepEqual(cmd('P=/srv/probe; rm -rf $P; mkdir -p $P/x $P'), [])
+  assert.deepEqual(cmd('P=/srv/probe; rm -rf $P'), ['rm -rf /srv/probe'])
+  assert.deepEqual(doorsInCommand('rm -rf /home/me/app/old', { root: '/home/me/app' }), [])
+  assert.equal(doorsInCommand('rm -rf /home/me/app/.git', { root: '/home/me/app' }).length, 1)
+  assert.equal(doorsInCommand('rm -rf /home/me', { root: '/home/me/app' }).length, 1)
+})
 test('commands that only look like it', () => {
   for (const ok of ['git push -u origin main', 'git push --follow-tags origin main', 'git commit -m "drop table users; rm -rf /"', 'rm -rf node_modules dist', 'rm -rf /tmp/x', 'rm -f ~/x', 'echo "DROP TABLE x"', 'grep -rf pat /etc', 'psql -c "select * from drop_log"', 'npm publish --dry-run', 'docker compose down', 'cat > a.sql <<E\ndrop table x;\nE'])
     assert.deepEqual(cmd(ok), [], ok)

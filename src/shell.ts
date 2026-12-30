@@ -70,7 +70,11 @@ export function parseShell(src: string, depth = 0): Cmd[] {
     word += c; open = true
   }
   endCmd()
+  const vars = new Map<string, string>()
+  const fill = (w: string) => w.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a, b) => vars.get(a ?? b) ?? all)
   for (const cmd of out) {
+    cmd.words = cmd.words.map(fill); cmd.stdin = fill(cmd.stdin)
+    for (const w of cmd.words[0] === 'export' ? cmd.words.slice(1) : cmd.words) { const m = /^(\w+)=(.*)$/s.exec(w); if (!m) break; if (!m[2]!.includes('$')) vars.set(m[1]!, m[2]!) }
     while (cmd.words.length && (LEAD.has(cmd.words[0]!) || /^\w+=/.test(cmd.words[0]!))) cmd.words.shift()
     if (/^(pnpm|yarn|bun)$/.test(cmd.words[0] ?? '') && /^(dlx|exec|x)$/.test(cmd.words[1] ?? '')) cmd.words.splice(0, 2)
     if (/^(ba|z|da)?sh$/.test(cmd.words[0] ?? '')) {
@@ -81,5 +85,5 @@ export function parseShell(src: string, depth = 0): Cmd[] {
     if (cmd.words[0] === 'ssh' && cmd.words.length > 2) inner.push(cmd.words.slice(2).join(' '))
     if (cmd.words[0] === 'xargs') { const at = cmd.words.findIndex((w, i) => i && !/^-|^\d+$|^\{\}$/.test(w)); if (at > 0) inner.push(cmd.words.slice(at).join(' ')) }
   }
-  return [...out.filter(c => c.words.length), ...inner.flatMap(s => parseShell(s, depth + 1))]
+  return [...out.filter(c => c.words.length), ...inner.flatMap(s => parseShell(fill(s), depth + 1))]
 }

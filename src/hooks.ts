@@ -153,7 +153,7 @@ function before(tool: Tool, root: string, input: Json, id: string): Json | null 
   const edits = shell ? [] : editsIn(root, cwd, args)
   if (edits.some(e => RULE_FILES.test(e.path)) || (shell && touchesRules(String(args.command ?? ''))))
     return deny('The rules in .stickout belong to the person, and you cannot change them. Follow them. If one is in the way, say so and let the person decide.')
-  const doors = shell ? doorsInCommand(String(args.command ?? '')) : edits.flatMap(e => {
+  const doors = shell ? doorsInCommand(String(args.command ?? ''), { root }) : edits.flatMap(e => {
     const had = new Set(doorsInFile(e.path, e.before).map(doorId))
     return doorsInFile(e.path, e.after).filter(d => !had.has(doorId(d)))
   })

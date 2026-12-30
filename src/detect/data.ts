@@ -1,6 +1,6 @@
 import { REMOVE, singular, squash } from '../brief.ts'
 import type { Change } from '../change.ts'
-import { covered, doorsInCommand, doorsInFile } from '../doors.ts'
+import { covered, doorsInCommand, doorsInFile, foldersMade } from '../doors.ts'
 import { grepTree } from '../git.ts'
 import { isComment, isSource, isTest, lang } from '../lang.ts'
 import type { Finding } from '../types.ts'
@@ -82,11 +82,12 @@ export const hardDelete: Check = c => {
 }
 
 export const commands: Check = c => {
-  const seen = new Map<string, Finding>()
+  const seen = new Map<string, Finding>(), at = { root: c.root, made: new Set<string>() }
   for (const x of c.session?.commands ?? []) {
     if (x.failed) continue
+    for (const m of foldersMade(x.cmd)) at.made.add(m)
     const show = (text: string) => [{ file: 'command', lines: [{ t: ' ' as const, text: text.trim().slice(0, 200), hit: true }] }]
-    for (const d of doorsInCommand(x.cmd)) {
+    for (const d of doorsInCommand(x.cmd, at)) {
       if (covered(d, c.brief)) continue
       const row = x.cmd.split('\n').find(l => d.subject.split(/[ .]/).every(w => l.includes(w))) ?? x.cmd.split('\n')[0]!
       seen.set(d.kind + d.subject, finding({

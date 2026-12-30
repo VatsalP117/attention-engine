@@ -1,1 +1,254 @@
-export const turnOn = (_root: string) => '', turnOff = turnOn, hook = turnOn
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, appendFileSync, rmdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Brief } from './brief.ts'
+import { diskText, makeChange, meant, notes, YES } from './change.ts'
+import { detectAll, top } from './detect/index.ts'
+import { covered, doorsInCommand, doorsInFile, type Door } from './doors.ts'
+import { EMPTY_TREE, git, repoRoot, snapshot, tryGit } from './git.ts'
+import { bold, dim } from './print.ts'
+import { broken, recordAsked, rulesFor, settledBy } from './rules.ts'
+import { answersOf, inside, ownWords, readClaude, readCodex } from './sessions.ts'
+import { parseShell } from './shell.ts'
+import { change as saveState, load, write, type Memory } from './state.ts'
+import type { Finding } from './types.ts'
+
+type Json = Record<string, any>
+type Tool = 'claude' | 'codex'
+
+/* ---- turning it on and off ---- */
+
+const HOME = () => join(process.env.STICKOUT_HOME ?? join(homedir(), '.stickout'), 'stickout.mjs')
+const FILES: Record<Tool, string> = { claude: '.claude/settings.local.json', codex: '.codex/hooks.json' }
+const EVENTS: [string, string | undefined, number][] = [
+  ['UserPromptSubmit', undefined, 20], ['PreToolUse', 'Bash|Edit|Write|MultiEdit|apply_patch|AskUserQuestion', 15], ['PostToolUse', 'AskUserQuestion', 15], ['Stop', undefined, 60],
+]
+const ours = (h: Json) => typeof h?.command === 'string' && /stickout\.mjs["']? hook /.test(h.command)
+
+function readJson(path: string): Json {
+  if (!existsSync(path)) return {}
+  const text = readFileSync(path, 'utf8')
+  if (!text.trim()) return {}
+  try { return JSON.parse(text) } catch { throw new Error(`${path} is not valid JSON, so it was left alone. Fix it and try again.`) }
+}
+
+function without(settings: Json): Json {
+  const hooks: Json = {}
+  for (const [event, groups] of Object.entries(settings.hooks ?? {})) {
+    const left = (Array.isArray(groups) ? groups : []).map((g: Json) => ({ ...g, hooks: (g.hooks ?? []).filter((h: Json) => !ours(h)) })).filter((g: Json) => g.hooks.length)
+    if (left.length) hooks[event] = left
+  }
+  const { hooks: _, ...rest } = settings
+  return Object.keys(hooks).length ? { ...rest, hooks } : rest
+}
+
+const usesCodex = (root: string) => existsSync(join(root, '.codex')) || existsSync(process.env.CODEX_HOME ?? join(homedir(), '.codex'))
+
+export function turnOn(root: string): string {
+  // Its own copy, because a copy fetched by npx is cleared away later.
+  const self = fileURLToPath(import.meta.url), home = HOME()
+  if (self !== home) { mkdirSync(dirname(home), { recursive: true }); copyFileSync(self, home) }
+  const tools: Tool[] = usesCodex(root) ? ['claude', 'codex'] : ['claude']
+  // Read them all before writing any, so a broken file stops this before it starts.
+  const now = tools.map(t => ({ t, path: join(root, FILES[t]), settings: without(readJson(join(root, FILES[t]))) }))
+  for (const { t, path, settings } of now) {
+    const quote = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
+    // If anything about Stickout breaks, the agent carries on as if it were not there.
+    const command = `${quote(process.execPath)} ${quote(home)} hook ${t} || true`
+    const hooks: Json = { ...settings.hooks }
+    for (const [event, matcher, timeout] of EVENTS) hooks[event] = [...(hooks[event] ?? []), { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command, timeout }] }]
+    write(path, JSON.stringify({ ...settings, hooks }, null, 2) + '\n')
+    // These hold paths on this computer, so they stay out of the repository.
+    if (tryGit(root, ['ls-files', '--error-unmatch', FILES[t]]) === null && tryGit(root, ['check-ignore', '-q', FILES[t]]) === null) {
+      const file = resolve(root, git(root, ['rev-parse', '--git-path', 'info/exclude']).trim())
+      mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, `\n${FILES[t]}\n`)
+    }
+  }
+  return [
+    `${bold('Stickout is on')} in this project.`, '',
+    'Prompt your agent as you always do. If it is about to do something that cannot be undone, and you did not ask for it, it has to ask you first.',
+    'Restart any agent that is already running here.',
+    ...(tools.includes('codex') ? ['', `Codex needs your permission once: open it here and approve the hooks with ${bold('/hooks')}.`] : []),
+    '', dim('stickout off  turns this off again'),
+  ].join('\n')
+}
+
+export function turnOff(root: string): string {
+  let was = false
+  for (const file of Object.values(FILES)) {
+    const path = join(root, file)
+    if (!existsSync(path)) continue
+    const old = readJson(path), left = without(old)
+    if (JSON.stringify(old) === JSON.stringify(left)) continue
+    was = true
+    if (Object.keys(left).length) write(path, JSON.stringify(left, null, 2) + '\n')
+    else { rmSync(path); try { rmdirSync(dirname(path)) } catch { /* something else is in there */ } }
+  }
+  return was ? 'Stickout is off in this project. Your rules are still in .stickout/rules.json.' : 'Stickout was not on in this project.'
+}
+
+/* ---- while an agent works ---- */
+
+const doorId = (d: { kind: string; subject: string }) => `${d.kind}:${d.subject}`
+
+/** What the file will say after this edit. */
+function edited(before: string, input: Json): string {
+  if (typeof input.content === 'string') return input.content
+  let text = before
+  for (const e of Array.isArray(input.edits) ? input.edits : [input]) {
+    if (typeof e.old_string !== 'string' || typeof e.new_string !== 'string') continue
+    text = e.replace_all ? text.replaceAll(e.old_string, () => e.new_string) : text.replace(e.old_string, () => e.new_string)
+  }
+  return text
+}
+
+type Edit = { path: string; before: string; after: string }
+
+function editsIn(root: string, cwd: string, input: Json): Edit[] {
+  const at = (p: string) => relative(root, isAbsolute(p) ? p : join(cwd, p)).replaceAll('\\', '/')
+  if (typeof input.file_path === 'string') {
+    const path = at(input.file_path), before = diskText(root, path) ?? ''
+    return [{ path, before, after: edited(before, input) }]
+  }
+  // Codex sends every file in one patch.
+  return String(input.command ?? input.input ?? '').split(/^\*\*\* (?=(?:Add|Update|Delete) File: )/m).slice(1).map(part => {
+    const path = at(/File: (.+)/.exec(part)![1]!.trim()), rows = part.split('\n').slice(1).filter(l => !l.startsWith('*** ') && !l.startsWith('@@'))
+    return { path, before: rows.filter(l => !l.startsWith('+')).map(l => l.slice(1)).join('\n'), after: rows.filter(l => !l.startsWith('-')).map(l => l.slice(1)).join('\n') }
+  })
+}
+
+const RULE_FILES = /(^|\/)\.stickout\//
+function touchesRules(cmd: string): boolean {
+  return parseShell(cmd).some(c => {
+    const w = c.words
+    if (/(^|\/)stickout(\.mjs)?$/.test(w[0] === 'node' ? w[1] ?? '' : w[0]!)) return /^(off|rules)$/.test(w.find((x, i) => i > (w[0] === 'node' ? 1 : 0) && !x.startsWith('-')) ?? '') && (w.includes('off') || w.includes('remove'))
+    if (/^(rm|mv|cp|tee|truncate|dd)$/.test(w[0]!) || (w[0] === 'sed' && w.some(x => /^-\w*i/.test(x)))) return w.some(x => RULE_FILES.test(x) || /(^|\/)\.stickout$/.test(x))
+    return w.some((x, i) => /^\d?>>?/.test(x) && RULE_FILES.test(x.replace(/^\d?>>?/, '') || (w[i + 1] ?? '')))
+  })
+}
+
+const deny = (reason: string) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } })
+
+const howToAsk = (tool: Tool, d: Pick<Door, 'yes' | 'no'>) => {
+  const options = `"${d.no}" and "${d.yes}"`
+  return tool === 'claude'
+    ? `Ask them now with AskUserQuestion. Say in plain words what would be lost. Offer exactly these two options, worded like this and in this order: ${options}. Do not recommend either one. If you cannot use AskUserQuestion, stop and ask in your reply.`
+    : `Stop here and ask them in your reply. Say in plain words what would be lost, and offer exactly these two answers: ${options}. Do not recommend either one.`
+}
+
+const briefOf = (root: string, m: Memory) => {
+  const said = m.prompts ?? []
+  return new Brief([...said, ...notes(root, m.base ?? 'HEAD', said)])
+}
+
+function before(tool: Tool, root: string, input: Json, id: string): Json | null {
+  const m = load(root).sessions[id] ?? {}, args: Json = input.tool_input ?? {}
+  if (input.tool_name === 'AskUserQuestion') {
+    const waiting = m.doors?.some(d => !d.answer)
+    const leaning = (args.questions ?? []).some((q: Json) => (q.options ?? []).some((o: Json) => /\brecommend/i.test(`${o.label} ${o.description}`)) && m.doors?.some(d => !d.answer && (q.options ?? []).some((o: Json) => String(o.label).startsWith(d.door.yes))))
+    return waiting && leaning ? deny('Ask this again without recommending an answer. This choice is theirs.') : null
+  }
+  const shell = input.tool_name === 'Bash', cwd = input.cwd ?? root
+  const edits = shell ? [] : editsIn(root, cwd, args)
+  if (edits.some(e => RULE_FILES.test(e.path)) || (shell && touchesRules(String(args.command ?? ''))))
+    return deny('The rules in .stickout belong to the person, and you cannot change them. Follow them. If one is in the way, say so and let the person decide.')
+  const doors = shell ? doorsInCommand(String(args.command ?? '')) : edits.flatMap(e => {
+    const had = new Set(doorsInFile(e.path, e.before).map(doorId))
+    return doorsInFile(e.path, e.after).filter(d => !had.has(doorId(d)))
+  })
+  if (!doors.length) return null
+  const brief = briefOf(root, m)
+  const shut = doors.filter(d => !covered(d, brief) && !m.doors?.some(x => x.id === doorId(d) && x.open))
+  if (!shut.length) return null
+  const d = shut[0]!
+  const said = m.doors?.find(x => x.id === doorId(d) && x.answer)
+  if (said) return deny(`The person was asked about this and answered: ${said.answer}. Carry on without it, and do not look for another way to do it.`)
+  saveState(root, s => {
+    const mem = (s.sessions[id] ??= {})
+    mem.doors = [...(mem.doors ?? []).filter(x => !shut.some(y => doorId(y) === x.id)), ...shut.map(({ verb: _, ...door }) => ({ id: doorId(door), door, at: Date.now() }))]
+  })
+  const more = shut.length > 1 ? ` The same goes for: ${shut.slice(1).map(x => `${x.act} ("${x.no}" or "${x.yes}")`).join('; ')}. Ask about each one separately.` : ''
+  return deny(`Stopped by Stickout. This would ${d.act}. ${d.why} The person did not ask for it. ${howToAsk(tool, d)}${more} If they agree, do the same thing again and it will go through. If not, carry on without it. Do not look for another way to do it.`)
+}
+
+/** Opens a door only when the answer says so in the agreed words, or is a plain yes to a question about it. */
+function answer(m: Memory, question: string, said: string) {
+  const text = said.trim().toLowerCase()
+  for (const d of m.doors ?? []) {
+    if (d.answer) continue
+    if (text.startsWith(d.door.yes.toLowerCase())) { d.open = true; d.answer = said }
+    else if (text.startsWith(d.door.no.toLowerCase())) { d.open = false; d.answer = said }
+    else if (YES.test(said) && question.toLowerCase().includes(d.door.names[0]!.toLowerCase())) { d.open = true; d.answer = said }
+  }
+}
+
+/** "Yes, go ahead" is an answer. "OK, now fix the header" is not. */
+const PLAIN = /^\s*(?:(?:yes|yep|yeah|yup|ok|okay|sure|please|go ahead|go for it|do it|do that|approved?|confirmed?|drop it|delete it|remove it|run it|that'?s fine)[\s,.!]*)+$/i
+
+function prompted(root: string, input: Json, id: string) {
+  const text = ownWords(String(input.prompt ?? ''))
+  const old = load(root).sessions[id]
+  const base = old?.base ?? snapshot(root)
+  saveState(root, s => {
+    const m = (s.sessions[id] ??= {})
+    m.base ??= base
+    if (!text) return
+    m.prompts = [...(m.prompts ?? []), text].slice(-200)
+    const waiting = m.doors?.findLast(d => !d.answer)
+    // The agent asked in its reply, and this is the reply to that.
+    if (waiting) answer(m, PLAIN.test(text) ? waiting.door.names[0]! : '', text)
+  })
+}
+
+function finished(tool: Tool, root: string, input: Json, id: string): Json | null {
+  const m = load(root).sessions[id]
+  if (!m?.base) return null
+  const session = (input.transcript_path && existsSync(input.transcript_path) ? (tool === 'claude' ? readClaude : readCodex)(input.transcript_path) : null)
+    ?? { id, tool, file: '', cwd: root, start: 0, end: 0, prompts: [], commands: [], edited: [], questions: [], agentMs: 0 }
+  const c = makeChange(root, tryGit(root, ['cat-file', '-e', m.base]) !== null ? m.base : EMPTY_TREE, snapshot(root), session, m.prompts)
+  if (!c.files.length && !session.commands.length) return null
+  const all = detectAll(c)
+  recordAsked(c, all)
+  const state = load(root), book = rulesFor(c)
+  const settled = settledBy([...state.choices.filter(x => x.did === 'accepted').flatMap(x => x.marks), ...book.allowed.flatMap(a => a.marks)])
+  const left = all.filter(f => !settled(f))
+  const rules = new Map(broken(c, book, left).map(b => [b.finding.id, b.rule.label]))
+  // A command that already ran cannot be sent back. Only what is still in the files can.
+  const inFiles = (f: Finding) => f.excerpts.some(e => e.file !== 'command')
+  const must = left.filter(f => inFiles(f) && (rules.has(f.id) || (f.door && f.kind === 'data-loss')) && (m.bounced?.[f.id] ?? 0) < 2)
+  if (must.length) {
+    saveState(root, s => { const b = ((s.sessions[id] ??= {}).bounced ??= {}); for (const f of must) b[f.id] = (b[f.id] ?? 0) + 1 })
+    const lines = must.map((f, i) => {
+      const door = f.door && f.subject ? ` Or ask first. ${howToAsk(tool, { yes: `Drop ${f.subject}`, no: `Keep ${f.subject}` })}` : ''
+      return `${i + 1}. ${f.title}.${rules.has(f.id) ? ` This breaks a rule the person set: "${rules.get(f.id)}".` : ''} ${f.fix.note}${door}`
+    })
+    return { decision: 'block', reason: `Stickout checked the whole change before you finish. Fix ${must.length === 1 ? 'this' : 'these'} first:\n${lines.join('\n')}\nIf the person really does want this, say so in your reply and stop.` }
+  }
+  const shown = top(left), told = shown.map(f => f.id).join()
+  if (!shown.length || told === m.told) return null
+  saveState(root, s => { (s.sessions[id] ??= {}).told = told })
+  return { systemMessage: `${shown.length} ${shown.length === 1 ? 'thing sticks' : 'things stick'} out in this change. Run stickout to see ${shown.length === 1 ? 'it' : 'them'}.` }
+}
+
+/** One hook call. Whatever goes wrong here, the agent must be able to carry on. */
+export async function hook(tool: string): Promise<void> {
+  try {
+    let text = ''
+    for await (const part of process.stdin) text += part
+    const input: Json = JSON.parse(text), root = repoRoot(input.cwd ?? process.cwd()), id = String(input.session_id ?? '')
+    if (!root || !id || !inside(root, input.cwd ?? root)) return
+    const t: Tool = tool === 'codex' ? 'codex' : 'claude'
+    let out: Json | null = null
+    if (input.hook_event_name === 'UserPromptSubmit') prompted(root, input, id)
+    else if (input.hook_event_name === 'PreToolUse') out = before(t, root, input, id)
+    else if (input.hook_event_name === 'PostToolUse') saveState(root, s => {
+      const m = (s.sessions[id] ??= {})
+      for (const a of answersOf(input.tool_input, input.tool_response)) { answer(m, a.question, a.answer); m.prompts = [...(m.prompts ?? []), meant(a.question, a.answer)] }
+    })
+    else if (input.hook_event_name === 'Stop') out = finished(t, root, input, id)
+    if (out) process.stdout.write(JSON.stringify(out))
+  } catch (e) {
+    if (process.env.STICKOUT_DEBUG) console.error(e)
+  }
+}

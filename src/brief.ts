@@ -18,12 +18,12 @@ export class Brief {
   get says() { return this.sentences.reduce((n, s) => n + s.split(/\s+/).length, 0) >= 5 }
 
   /** Asked for in one sentence, and not as something to avoid. */
-  asks(verb: RegExp, thing?: RegExp | string[]): boolean {
+  asks(verb: RegExp, thing?: RegExp | string[], unless?: RegExp): boolean {
     return this.sentences.some(s => {
       const m = verb.exec(s)
       if (!m) return false
       const before = s.slice(Math.max(0, m.index - 40), m.index)
-      if (NOT.test(before)) return false
+      if (NOT.test(before) || unless?.test(s)) return false
       return !thing || (thing instanceof RegExp ? thing.test(s) : thing.some(t => names(s, t)))
     })
   }

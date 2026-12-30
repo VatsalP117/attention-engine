@@ -38,6 +38,7 @@ function openBrowser(url: string) {
 }
 
 async function main() {
+  if (process.argv[2] === 'hook') return hook(process.argv[3] ?? '')
   const { values: opt, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -91,4 +92,3 @@ main().catch(e => {
   const text = String(e?.stderr || e?.message || e).trim().split('\n')[0]
   stop(/Not a valid object|unknown revision|Needed a single revision/i.test(text ?? '') ? 'That branch or commit does not exist here. Try stickout help.' : `Stickout could not finish: ${text}`)
 })
-export { hook }

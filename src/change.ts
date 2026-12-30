@@ -26,8 +26,12 @@ export type Change = {
 
 const list = (root: string, tree: string) => new Set((tryGit(root, ['ls-tree', '-r', '--name-only', '-z', tree]) ?? '').split('\0').filter(Boolean))
 
+/** An answer speaks for itself. A bare yes only means something next to its question. */
+export const YES = /^\s*(yes|yep|yeah|yup|ok(ay)?|sure|go ahead|go for it|do it|do that|approved?|confirmed?|correct|please do|fine)\b(?!.*\b(but|not|don'?t|keep|except)\b)/i
+export const meant = (question: string, answer: string) => YES.test(answer) ? `${answer} ${question.replace(/[?.!]+/g, ',')}` : answer
+
 /** Notes a prompt points at count as part of what was asked. */
-function notes(root: string, base: string, prompts: string[]): string[] {
+export function notes(root: string, base: string, prompts: string[]): string[] {
   const seen = new Set<string>()
   for (const p of prompts) for (const m of p.matchAll(/(?:^|[\s"'`(@])((?:[\w.-]+\/)*[\w.-]+\.(?:md|txt|mdx))\b/g)) seen.add(m[1]!.replace(/^\.\//, ''))
   return [...seen].slice(0, 8).map(p => fileAt(root, base, p) ?? '').filter(t => t && t.length < 100_000)
@@ -40,7 +44,7 @@ export function makeChange(root: string, base: string, now: string, session?: Se
     if (!cache.has(path)) cache.set(path, fileAt(root, tree, path) ?? '')
     return cache.get(path)!
   }
-  const said = [...(session?.prompts.map(p => p.text) ?? []), ...(session?.questions.map(q => `${q.question} ${q.answer}`) ?? []), ...extra]
+  const said = [...(session?.prompts.map(p => p.text) ?? []), ...(session?.questions.map(q => meant(q.question, q.answer)) ?? []), ...extra]
   return {
     root, base, now, files, session,
     brief: new Brief([...said, ...notes(root, base, said)]),

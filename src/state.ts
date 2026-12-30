@@ -28,6 +28,8 @@ export type Memory = {
   doors?: { id: string; door: Omit<Door, 'verb'>; at: number; open?: boolean; answer?: string }[]
   /** How often each finding was sent back by the stop hook. */
   bounced?: Record<string, number>
+  /** What the person was last told about, so the same news is not repeated. */
+  told?: string
 }
 
 export type State = {

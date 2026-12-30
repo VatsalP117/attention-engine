@@ -1,4 +1,4 @@
-import { Brief, REMOVE } from './brief.ts'
+import { Brief, REMOVE, singular } from './brief.ts'
 import { isTest } from './lang.ts'
 import { parseShell, type Cmd } from './shell.ts'
 import type { Kind } from './types.ts'
@@ -161,4 +161,6 @@ export const doorsInCommand = (cmd: string): Door[] => {
   return parseShell(cmd).flatMap(doorsInCmd).filter(d => !seen.has(d.kind + d.subject) && seen.add(d.kind + d.subject))
 }
 
-export const covered = (d: Door, brief: Brief) => brief.asks(d.verb, d.names)
+/** Leave to drop a column is not leave to drop its table. */
+const smaller = (d: Door) => d.kind === 'data-loss' && !d.act.startsWith('drop the column') ? new RegExp(`\\b(columns?|fields?|rows?|constraint|index)\\b|${singular(d.names[0]!.toLowerCase()).replace(/\W/g, '.')}\\w*\\.\\w`) : undefined
+export const covered = (d: Door, brief: Brief) => brief.asks(d.verb, d.names, smaller(d))

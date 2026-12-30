@@ -52,4 +52,7 @@ test('the prompt covers what it asked for, and not what it ruled out', () => {
   assert.equal(covered(d, new Brief(["Don't drop nick_name"])), false)
   assert.equal(covered(d, new Brief(['Clean up the settings page. Show nick name first.'])), false)
   assert.equal(covered(d, new Brief(['Drop users.nick_name'])), true)
+  const whole = doorsInSql('drop table users')[0]!
+  assert.equal(covered(whole, new Brief(['Drop the users table'])), true)
+  for (const less of ['Drop users.nick_name', 'drop the nickname column from users', 'remove the email field on users']) assert.equal(covered(whole, new Brief([less])), false, less)
 })

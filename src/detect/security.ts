@@ -86,7 +86,8 @@ export const openedUp: Check = c => {
 const KEYS: [RegExp, string][] = [
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, 'AWS key'], [/\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_\w{40,}/g, 'GitHub token'], [/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}/g, 'AI API key'],
   [/\b[sr]k_live_[A-Za-z0-9]{16,}/g, 'live Stripe key'], [/\bxox[abposr]-[A-Za-z0-9-]{20,}/g, 'Slack token'], [/\bAIza[A-Za-z0-9_-]{35}\b/g, 'Google API key'], [/\bnpm_[A-Za-z0-9]{36}\b/g, 'npm token'],
-  [/\bsb_secret_[A-Za-z0-9_-]{20,}/g, 'Supabase secret key'], [/-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g, 'private key'], [/\b[a-z+]+:\/\/[\w.-]+:([^@\s'"$<{}/]{8,})@(?!localhost|127\.|db\b|postgres\b|mysql\b|redis\b|host\b|example)[\w.-]+/g, 'database password'],
+  [/\bsb_secret_[A-Za-z0-9_-]{20,}/g, 'Supabase secret key'], [/-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g, 'private key'], [/\b[a-z+]+:\/\/[\w.-]+:([^@\s'"$<{}/]{8,})@(?!(?:localhost|127\.0\.0\.1|0\.0\.0\.0|db|postgres|mysql|redis|mongo|host)(?=[:/'\"\s]|$)|example)[\w.-]+/g, 'database password'],
+  [/\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{16,}/g, 'signed token'],
 ]
 const NAMED = /\b\w*(?:api_?key|secret|passwd|password|access_?token|auth_?token|private_?key)\w*['"]?\s*[:=]\s*(['"])([^'"\s]{16,})\1/gi
 const FAKE = /^\$2[aby]\$|HASH|example|placeholder|your|xxx|changeme|change_me|dummy|fake|sample|test|todo|<|\$\{|process\.env|0{6}|1234567|abcdef|redacted|\*{3}|•/i
@@ -95,14 +96,26 @@ const bits = (s: string) => { const n = new Map<string, number>(); for (const c 
 
 function secretsIn(t: string, strict: boolean): { text: string; what: string }[] {
   const out: { text: string; what: string }[] = []
-  for (const [re, what] of KEYS) if (!strict || what !== 'database password') for (const m of t.matchAll(re)) if (!FAKE.test(m[0])) out.push({ text: m[1] ?? m[0], what })
-  if (!strict) for (const m of t.matchAll(NAMED)) if (!FAKE.test(m[0]) && !FAKE.test(m[2]!) && /^[\x21-\x7e]+$/.test(m[2]!) && bits(m[2]!) > 3.6 && /\d/.test(m[2]!) && !/^[\w-]+(\.[\w-]+)+$|^\/|^https?:|[ (){}]/.test(m[2]!)) out.push({ text: m[2]!, what: 'secret' })
+  for (const [re, what] of KEYS) if (!strict || what !== 'database password') for (const m of t.matchAll(re)) if (!FAKE.test(m[0]) && !(what === 'signed token' && isPublic(m[0]))) out.push({ text: m[1] ?? m[0], what })
+  if (!strict) for (const m of t.matchAll(NAMED)) if (!FAKE.test(m[0]) && !FAKE.test(m[2]!) && /^[\x21-\x7e]+$/.test(m[2]!) && bits(m[2]!) > 3.6 && /\d/.test(m[2]!) && !/^eyJ|^[\w-]+(\.[\w-]+)+$|^\/|^https?:|[ (){}]/.test(m[2]!)) out.push({ text: m[2]!, what: 'secret' })
+  if (!strict) for (const m of t.matchAll(BARE)) if (/^\s*(export\s+|-\s*)?[A-Z][A-Z0-9_]+\s*[=:]/.test(t) && !FAKE.test(t) && m[1]!.length >= 16 && /\d/.test(m[1]!) && bits(m[1]!) > 3.6 && !/^[\w-]+(\.[\w-]+)+$|^\/|^https?:|^eyJ/.test(m[1]!)) out.push({ text: m[1]!, what: 'secret' })
   return out
 }
 
+/** NAME=value and name: value, as in env files and YAML. */
+const BARE = /\b\w*(?:api_?key|secret|passwd|password|pgpassword|token|private_?key)\w*\s*[=:]\s*([^\s'"`,;(){}[\]$<>]{8,})/gi
+
+/** A Supabase or similar key made for browsers says so inside. */
+const isPublic = (jwt: string) => { try { return JSON.parse(Buffer.from(jwt.split('.')[1]!, 'base64url').toString()).role === 'anon' } catch { return false } }
+
 /** Hides keys before a line is shown, printed or sent anywhere. */
 export function mask(line: string): string {
-  for (const { text } of secretsIn(line, false)) line = line.replaceAll(text, text.slice(0, 4) + '•'.repeat(8))
+  // Hiding too much is harmless here, so this is broader than what gets reported.
+  const hide = secretsIn(line, false).map(x => x.text)
+  for (const m of line.matchAll(BARE)) if (/\d/.test(m[1]!) && !/^(process|import|os|env|config)\./.test(m[1]!)) hide.push(m[1]!)
+  for (const m of line.matchAll(/:\/\/[^\s:/@'"]*:([^\s@/'"]+)@/g)) hide.push(m[1]!)
+  for (const [re] of KEYS) for (const m of line.matchAll(re)) hide.push(m[1] ?? m[0])
+  for (const text of new Set(hide)) line = line.replaceAll(text, text.slice(0, text.length > 12 ? 4 : 0) + '•'.repeat(8))
   return /^[A-Za-z0-9+/=]{60,}$/.test(line.trim()) ? '•'.repeat(24) : line
 }
 

@@ -61,6 +61,9 @@ export function undoRun(text: string, file: FileDiff, at: { hunk: number; from: 
   const now = text.split('\n')
   const side = (ls: Line[], drop: '+' | '-') => ls.filter(l => l.t !== drop).map(l => l.text)
   const run = h.lines.slice(at.from, at.to)
+  // Someone may have put it back by hand already.
+  const gone = side(run, '+')
+  if (gone.length > 2 && run.every(l => l.t === '-') && text.includes(gone.join('\n').trim())) return null
   // A neighbouring edit may already be undone, so fall back to less context, but then only in one possible place.
   for (const ctx of [3, 2, 1, 0]) {
     const before = side(h.lines.slice(Math.max(0, at.from - ctx), at.from), '-')

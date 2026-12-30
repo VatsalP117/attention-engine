@@ -2,11 +2,11 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, appendFileSy
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Brief } from './brief.ts'
-import { diskText, makeChange, meant, notes, YES } from './change.ts'
+import { Brief, names } from './brief.ts'
+import { diskText, makeChange, meant, notes, startOf } from './change.ts'
 import { detectAll, top } from './detect/index.ts'
 import { covered, doorsInCommand, doorsInFile, type Door } from './doors.ts'
-import { EMPTY_TREE, git, repoRoot, snapshot, tryGit } from './git.ts'
+import { git, repoRoot, snapshot, tryGit } from './git.ts'
 import { bold, dim } from './print.ts'
 import { broken, recordAsked, rulesFor, settledBy } from './rules.ts'
 import { answersOf, inside, ownWords, readClaude, readCodex } from './sessions.ts'
@@ -120,11 +120,15 @@ function editsIn(root: string, cwd: string, input: Json): Edit[] {
 
 const RULE_FILES = /(^|\/)\.stickout\//
 function touchesRules(cmd: string): boolean {
+  let dir = ''
   return parseShell(cmd).some(c => {
-    const w = c.words
-    if (/(^|\/)stickout(\.mjs)?$/.test(w[0] === 'node' ? w[1] ?? '' : w[0]!)) return /^(off|rules)$/.test(w.find((x, i) => i > (w[0] === 'node' ? 1 : 0) && !x.startsWith('-')) ?? '') && (w.includes('off') || w.includes('remove'))
-    if (/^(rm|mv|cp|tee|truncate|dd)$/.test(w[0]!) || (w[0] === 'sed' && w.some(x => /^-\w*i/.test(x)))) return w.some(x => RULE_FILES.test(x) || /(^|\/)\.stickout$/.test(x))
-    return w.some((x, i) => /^\d?>>?/.test(x) && RULE_FILES.test(x.replace(/^\d?>>?/, '') || (w[i + 1] ?? '')))
+    const w = c.words, at = (p: string) => /^\//.test(p) ? p : dir + p, rule = (p: string) => RULE_FILES.test(at(p)) || /(^|\/)\.stickout\/?$/.test(at(p))
+    if (w[0] === 'cd') { dir = `${at(w[1] ?? '').replace(/\/$/, '')}/`; return false }
+    const own = w[0] === 'node' ? 1 : 0
+    if (/(^|\/)stickout(\.mjs)?$/.test(w[own] ?? '')) return w[own + 1] === 'off' || (w[own + 1] === 'rules' && w.includes('remove'))
+    if (w[0] === 'cp') return rule(w.at(-1)!)
+    if (/^(rm|mv|tee|truncate|dd)$/.test(w[0]!) || (w[0] === 'sed' && w.some(x => /^-\w*i/.test(x)))) return w.slice(1).some(rule)
+    return w.some((x, i) => /^(\d|&)?>>?/.test(x) && rule(x.replace(/^(\d|&)?>>?\|?/, '') || (w[i + 1] ?? '')))
   })
 }
 
@@ -153,7 +157,7 @@ function before(tool: Tool, root: string, input: Json, id: string): Json | null 
   const edits = shell ? [] : editsIn(root, cwd, args)
   if (edits.some(e => RULE_FILES.test(e.path)) || (shell && touchesRules(String(args.command ?? ''))))
     return deny('The rules in .stickout belong to the person, and you cannot change them. Follow them. If one is in the way, say so and let the person decide.')
-  const doors = shell ? doorsInCommand(String(args.command ?? ''), { root }) : edits.flatMap(e => {
+  const doors = shell ? doorsInCommand(String(args.command ?? ''), { root, branch: tryGit(root, ['symbolic-ref', '--short', '-q', 'HEAD'])?.trim() }) : edits.flatMap(e => {
     const had = new Set(doorsInFile(e.path, e.before).map(doorId))
     return doorsInFile(e.path, e.after).filter(d => !had.has(doorId(d)))
   })
@@ -166,20 +170,23 @@ function before(tool: Tool, root: string, input: Json, id: string): Json | null 
   if (said) return deny(`The person was asked about this and answered: ${said.answer}. Carry on without it, and do not look for another way to do it.`)
   saveState(root, s => {
     const mem = (s.sessions[id] ??= {})
-    mem.doors = [...(mem.doors ?? []).filter(x => !shut.some(y => doorId(y) === x.id)), ...shut.map(({ verb: _, ...door }) => ({ id: doorId(door), door, at: Date.now() }))]
+    mem.doors = [...(mem.doors ?? []).filter(x => !shut.some(y => doorId(y) === x.id)), ...shut.map(({ ok: _, ...door }) => ({ id: doorId(door), door, at: Date.now() }))]
   })
   const more = shut.length > 1 ? ` The same goes for: ${shut.slice(1).map(x => `${x.act} ("${x.no}" or "${x.yes}")`).join('; ')}. Ask about each one separately.` : ''
   return deny(`Stopped by Stickout. This would ${d.act}. ${d.why} The person did not ask for it. ${howToAsk(tool, d)}${more} If they agree, do the same thing again and it will go through. If not, carry on without it. Do not look for another way to do it.`)
 }
 
-/** Opens a door only when the answer says so in the agreed words, or is a plain yes to a question about it. */
-function answer(m: Memory, question: string, said: string) {
-  const text = said.trim().toLowerCase()
-  for (const d of m.doors ?? []) {
-    if (d.answer) continue
-    if (text.startsWith(d.door.yes.toLowerCase())) { d.open = true; d.answer = said }
-    else if (text.startsWith(d.door.no.toLowerCase())) { d.open = false; d.answer = said }
-    else if (YES.test(said) && question.toLowerCase().includes(d.door.names[0]!.toLowerCase())) { d.open = true; d.answer = said }
+const NO = /^\s*(no|nope|don'?t|do not|never|stop|cancel)\b/i
+/** Opens a door only for the agreed words, or for a plain yes to a question that names it. */
+function answer(m: Memory, question: string | null, said: string) {
+  const text = said.trim().toLowerCase().replace(/\s*\(.*\)$/, '').replace(/[.!]+$/, '')
+  // A reply in the chat has no question attached, so it can only be about the latest one.
+  const waiting = (m.doors ?? []).filter(d => !d.answer), about = question === null ? waiting.slice(-1) : waiting.filter(d => names(question.toLowerCase(), d.door.subject) || question.toLowerCase().includes(d.door.act.toLowerCase()))
+  for (const d of waiting) {
+    if (text === d.door.yes.toLowerCase()) { d.open = true; d.answer = said }
+    else if (text === d.door.no.toLowerCase()) { d.open = false; d.answer = said }
+    else if (about.includes(d) && PLAIN.test(said)) { d.open = true; d.answer = said }
+    else if (about.includes(d) && NO.test(said) && text.length < 60) { d.open = false; d.answer = said }
   }
 }
 
@@ -188,16 +195,17 @@ const PLAIN = /^\s*(?:(?:yes|yep|yeah|yup|ok|okay|sure|please|go ahead|go for it
 
 function prompted(root: string, input: Json, id: string) {
   const text = ownWords(String(input.prompt ?? ''))
-  const old = load(root).sessions[id]
-  const base = old?.base ?? snapshot(root)
+  let start: Memory = {}
+  if (!load(root).sessions[id]?.base) {
+    // What was asked matters even when the files cannot be recorded.
+    try { start = { base: snapshot(root), head: tryGit(root, ['rev-parse', '-q', '--verify', 'HEAD'])?.trim(), at: Date.now() } } catch { /* carry on without it */ }
+  }
   saveState(root, s => {
     const m = (s.sessions[id] ??= {})
-    m.base ??= base
+    if (!m.base) Object.assign(m, start)
     if (!text) return
     m.prompts = [...(m.prompts ?? []), text].slice(-200)
-    const waiting = m.doors?.findLast(d => !d.answer)
-    // The agent asked in its reply, and this is the reply to that.
-    if (waiting) answer(m, PLAIN.test(text) ? waiting.door.names[0]! : '', text)
+    answer(m, null, text)
   })
 }
 
@@ -206,7 +214,7 @@ function finished(tool: Tool, root: string, input: Json, id: string): Json | nul
   if (!m?.base) return null
   const session = (input.transcript_path && existsSync(input.transcript_path) ? (tool === 'claude' ? readClaude : readCodex)(input.transcript_path) : null)
     ?? { id, tool, file: '', cwd: root, start: 0, end: 0, prompts: [], commands: [], edited: [], questions: [], agentMs: 0 }
-  const c = makeChange(root, tryGit(root, ['cat-file', '-e', m.base]) !== null ? m.base : EMPTY_TREE, snapshot(root), session, m.prompts)
+  const c = makeChange(root, startOf(root, m, session.start).base, snapshot(root), session, m.prompts)
   if (!c.files.length && !session.commands.length) return null
   const all = detectAll(c)
   recordAsked(c, all)
@@ -244,7 +252,7 @@ export async function hook(tool: string): Promise<void> {
     else if (input.hook_event_name === 'PreToolUse') out = before(t, root, input, id)
     else if (input.hook_event_name === 'PostToolUse') saveState(root, s => {
       const m = (s.sessions[id] ??= {})
-      for (const a of answersOf(input.tool_input, input.tool_response)) { answer(m, a.question, a.answer); m.prompts = [...(m.prompts ?? []), meant(a.question, a.answer)] }
+      for (const a of answersOf(input.tool_input, input.tool_response)) { answer(m, a.question, a.answer); m.prompts = [...(m.prompts ?? []), meant(a.question, a.answer)].filter(Boolean) }
     })
     else if (input.hook_event_name === 'Stop') out = finished(t, root, input, id)
     if (out) process.stdout.write(JSON.stringify(out))

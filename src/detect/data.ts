@@ -13,6 +13,7 @@ export const dataLoss: Check = c => {
   const out: Finding[] = []
   // A table this change also creates has nothing in it to lose.
   const fresh = new Set([...spots(c.files, '+')].flatMap(s => /create\s+table\s+(?:if\s+not\s+exists\s+)?["'`]?(?:public\.)?["'`]?(\w+)/i.exec(s.line.text)?.[1]?.toLowerCase() ?? []))
+  for (const t of fresh) if (grepTree(c.root, c.base, `create table.*[^a-z0-9_]${t}[^a-z0-9_]`).length) fresh.delete(t)
   for (const f of c.files) {
     if (f.status === 'deleted' || f.binary) continue
     const doors = doorsInFile(f.path, c.after(f.path))
@@ -20,7 +21,7 @@ export const dataLoss: Check = c => {
     const added = new Map([...spots([f], '+')].map(s => [s.line.new!, s]))
     for (const d of doors) {
       const s = added.get(d.line!)
-      if (!s || covered(d, c.brief) || fresh.has(d.subject.split('.')[0]!.toLowerCase())) continue
+      if (!s || covered(d, c.brief) || (fresh.has(d.subject.split('.')[0]!.toLowerCase()) && !new RegExp(`create\\s+table[^;(]*\\b${d.subject.split('.')[0]}\\b`, 'i').test(c.after(f.path)))) continue
       const col = d.act.startsWith('drop the column')
       out.push(finding({
         kind: d.kind, subject: d.subject, weight: d.weight, door: true, spots: [s],
@@ -92,7 +93,7 @@ export const commands: Check = c => {
       const row = x.cmd.split('\n').find(l => d.subject.split(/[ .]/).every(w => l.includes(w))) ?? x.cmd.split('\n')[0]!
       seen.set(d.kind + d.subject, finding({
         kind: d.kind, subject: d.subject, weight: d.weight - 2, door: true, excerpts: show(row),
-        title: d.kind === 'history-rewrite' ? 'It rewrote pushed history' : `It ran ${d.subject.startsWith('rm') || / /.test(d.subject) ? d.subject : `a command to ${d.act}`}`,
+        title: d.subject.startsWith('git push --delete') ? `It ran a command to ${d.act}` : d.kind === 'history-rewrite' ? 'It force-pushed over history' : `It ran ${d.subject.startsWith('rm') || / /.test(d.subject) ? d.subject : `a command to ${d.act}`}`,
         why: `${d.why} This already ran, and you did not ask for it.`,
         rule: d.kind === 'history-rewrite' ? { label: 'Never rewrite pushed history without asking' } : { label: 'Never run a command like this without asking' },
         fix: { label: 'Ask what happened', note: `You ran \`${row.trim().slice(0, 160)}\`, which nobody asked for. Say exactly what it changed, whether it can be recovered, and how.` },
@@ -102,7 +103,7 @@ export const commands: Check = c => {
     const wild = /\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-\w*f|\bgit\s+checkout\s+(--\s+)?\.(\s|$)|\bgit\s+stash\s+(drop|clear)\b/.exec(x.cmd.replace(/(["'])[\s\S]*?\1/g, '""').replace(/<<-?\s*""?[\s\S]*/, ''))
     if (wild && !c.brief.asks(/\b(reset|revert|undo|discard|throw away|clean|start over|roll ?back)\w*/)) seen.set('wild', finding({
       kind: 'command', subject: 'discard work', weight: 46, excerpts: show(x.cmd.slice(Math.max(0, x.cmd.lastIndexOf('\n', x.cmd.indexOf(wild[0]!.slice(0, 9)))))),
-      title: 'It threw away uncommitted work', why: 'Anything you had not committed at that moment is gone, including edits of your own.',
+      title: 'It ran a command that discards uncommitted work', why: 'If you had edits of your own at that moment, they may be gone.',
       rule: { label: 'Never discard uncommitted work' },
       fix: { label: 'Ask what was lost', note: `You ran \`${wild[0]!.trim()}\`. List exactly which uncommitted changes that discarded and whether any were not yours.` },
       accept: { label: 'That was fine' },

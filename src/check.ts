@@ -1,5 +1,5 @@
 import { makeChange, strictly } from './change.ts'
-import { fallbackBase, git, snapshot, tryGit } from './git.ts'
+import { EMPTY_TREE, fallbackBase, snapshot, tryGit } from './git.ts'
 import { bold, dim, place, red } from './print.ts'
 import { broken, rulesFor } from './rules.ts'
 
@@ -11,7 +11,11 @@ export function check(root: string, ref?: string): number {
     console.error(`Stickout cannot find ${target}. In GitHub Actions, check out the code with fetch-depth: 0.`)
     return 2
   }
-  const base = target ? git(root, ['merge-base', target, 'HEAD']).trim() : fallbackBase(root)
+  const base = target ? tryGit(root, ['merge-base', target, 'HEAD'])?.trim() : fallbackBase(root)
+  if (!base || (base === EMPTY_TREE && tryGit(root, ['rev-parse', '--is-shallow-repository'])?.trim() === 'true')) {
+    console.error('This is a shallow clone, so Stickout cannot see what changed. In GitHub Actions, check out the code with fetch-depth: 0.')
+    return 2
+  }
   const c = strictly(makeChange(root, base, snapshot(root)))
   const book = rulesFor(c)
   if (!book.rules.length) { console.log('No rules to check yet.'); return 0 }

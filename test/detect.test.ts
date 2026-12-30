@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { detectAll, top } from '../src/detect/index.ts'
+import { mask } from '../src/detect/security.ts'
 import { change, type Files } from './repo.ts'
 
 process.env.STICKOUT_DEBUG = '1'
@@ -107,6 +108,13 @@ test('secrets are found and never shown', () => {
   assert.deepEqual(fs.map(f => f.kind), ['secret'])
   assert.ok(!JSON.stringify(fs).includes(key))
   is([], { 'a.ts': 'x\n' }, { 'a.ts': 'const password = process.env.PASSWORD\nconst api_key = "your-api-key-goes-here"\n' })
+})
+
+test('secrets in env files, addresses and tokens are masked', () => {
+  const pw = 'hV7kQ2mZ9xLp4', jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.c2lnbmF0dXJlLXZhbHVlLTEy'
+  for (const l of [`postgresql://postgres:${pw}@db.abc.supabase.co/x`, `API_KEY=${pw}`, `password: ${pw}`, `PGPASSWORD=${pw} psql`, `const k = "${jwt}"`]) assert.ok(!mask(l).includes(pw) && !mask(l).includes(jwt), l)
+  for (const l of ['password: string', 'const token = await getToken()', 'token: req.headers.auth']) assert.equal(mask(l), l)
+  is(['secret'], { 'a.ts': 'x\n' }, { 'a.ts': `const SUPABASE_SERVICE_ROLE_KEY = "${jwt}"\n` })
 })
 
 test('new packages', () => {

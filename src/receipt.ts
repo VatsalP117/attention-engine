@@ -12,7 +12,7 @@ export const span = (ms: number) => {
 /** Someone who walks away from a question is not spending attention on it. */
 const LONGEST = 5 * 60_000
 
-export function receipt(p: Picked, key: string, shown: Finding[]): string {
+export function receipt(p: Picked, key: string, shown: Finding[], more = 0): string {
   const { change: c } = p, state = load(c.root), s = c.session
   const choices = state.choices.filter(x => x.key === key)
   const open = shown.filter(f => !choices.some(x => x.id === f.id))
@@ -37,6 +37,7 @@ export function receipt(p: Picked, key: string, shown: Finding[]): string {
   const rules = readBook(c.root).rules
   if (rules.length) out.push(`**Rules in force:** ${rules.map(r => r.label.toLowerCase()).join('; ')}.`, '')
   if (open.length) out.push('**Not looked at yet**', '', ...open.map(f => `- ${cell(f.title)}`), '')
-  out.push(`${open.length ? '' : choices.length ? 'Nothing else stood out. ' : 'Nothing stood out. '}Stickout looks for known patterns. It does not check that the code is correct.`)
+  if (more) out.push(`${more} more stood out and ${more === 1 ? 'was' : 'were'} not shown yet.`, '')
+  out.push(`${open.length || more ? '' : choices.length ? 'Nothing else stood out. ' : 'Nothing stood out. '}Stickout looks for known patterns. It does not check that the code is correct.`)
   return out.join('\n') + '\n'
 }

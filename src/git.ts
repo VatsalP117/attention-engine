@@ -25,7 +25,12 @@ export function snapshot(root: string): string {
   try {
     const real = resolve(root, git(root, ['rev-parse', '--git-path', 'index']).trim())
     if (existsSync(real)) copyFileSync(real, index)
-    git(root, ['add', '-A', '--ignore-errors', '.'], { GIT_INDEX_FILE: index })
+    try { git(root, ['add', '-A', '--ignore-errors', '.'], { GIT_INDEX_FILE: index }) } catch {
+      // One path git cannot read, such as an empty repository inside this one, must not spoil the rest.
+      const env = { GIT_INDEX_FILE: index }, paths = git(root, ['ls-files', '-o', '--exclude-standard', '-z'], env).split('\0').filter(p => p && !p.endsWith('/'))
+      try { git(root, ['add', '-u', '--ignore-errors', '.'], env) } catch { /* what could be read is in */ }
+      if (paths.length) try { execFileSync('git', ['add', '--ignore-errors', '--pathspec-from-file=-', '--pathspec-file-nul'], { cwd: root, input: paths.map(p => `:(literal)${p}`).join('\0'), stdio: ['pipe', 'ignore', 'ignore'], env: { ...process.env, ...env } }) } catch { /* same */ }
+    }
     return git(root, ['write-tree'], { GIT_INDEX_FILE: index }).trim()
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -1,5 +1,5 @@
-import { makeChange } from './change.ts'
-import { commitBefore, EMPTY_TREE, tryGit } from './git.ts'
+import { makeChange, startOf } from './change.ts'
+import { commitBefore, tryGit } from './git.ts'
 import { detectAll, top } from './detect/index.ts'
 import { bold, dim, red } from './print.ts'
 import { span } from './receipt.ts'
@@ -15,7 +15,7 @@ export function audit(root: string): string {
   for (const s of sessions(root)) {
     if (seen >= MOST) break
     seen++; asked += s.questions.length; prompts += s.prompts.length; agent += s.agentMs
-    const base = state.sessions[s.id]?.base ?? commitBefore(root, s.start) ?? EMPTY_TREE
+    const base = startOf(root, state.sessions[s.id], s.start).base
     // Commits made up to a few minutes after the last message still belong to it.
     const end = commitBefore(root, s.end + 5 * 60_000) ?? base
     const c = makeChange(root, base, end, s)

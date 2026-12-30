@@ -50,14 +50,14 @@ async function main() {
   if (opt.version) return say(VERSION)
   if (opt.help || cmd === 'help') return say(HELP)
   const root = repoRoot(process.cwd()) ?? stop('This folder is not in a git repository. Go into a project and run stickout there.')
-  const pick = (ref?: string) => pickChange(root, ref, id => load(root).sessions[id]?.base)
+  const pick = (ref?: string) => pickChange(root, ref, id => load(root).sessions[id])
 
   switch (cmd) {
     case 'on': return say(turnOn(root))
     case 'off': return say(turnOff(root))
     case 'check': return void (process.exitCode = check(root, opt.base ?? rest[0]))
     case 'audit': return say(audit(root))
-    case 'receipt': { const p = pick(opt.base ?? rest[0]); const r = new Review(p); return say(receipt(p, r.key, r.shown)) }
+    case 'receipt': { const p = pick(opt.base ?? rest[0]); const r = new Review(p); return say(receipt(p, r.key, r.shown, r.more)) }
     case 'rules': {
       const { rules } = readBook(root)
       if (rest[0] === 'remove') {
@@ -73,7 +73,7 @@ async function main() {
   const extra = opt['second-reader'] ? await readMore(picked.change, say) : []
   const review = new Review(picked, extra)
   const lines = picked.change.files.reduce((n, f) => n + f.added + f.removed, 0)
-  if (opt.print || (!process.stdout.isTTY && !opt['no-open'])) return say(listFindings(review.shown, lines, picked))
+  if (opt.print || (!process.stdout.isTTY && !opt['no-open'])) return say(listFindings(review.shown, lines, picked, review.more))
   if (!review.shown.length) return say(listFindings([], lines, picked))
 
   const { url, done, close } = await serve(review, Number(opt.port) || 0)

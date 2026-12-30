@@ -187,7 +187,9 @@ async function undo() {
   busy = true
   const i = last
   try {
-    if ((await call<Result>('/api/undo', { id: i.id })).ok) {
+    const r = await call<Result>('/api/undo', { id: i.id })
+    if (!r.ok) say(r.note ?? 'That can no longer be undone here.')
+    else {
       delete i.choice; last = null
       for (const a of i.at) if (teeth[a]?.item === i) teeth[a]!.to = level(teeth[a]!)
       say(''); show(i)
@@ -219,10 +221,11 @@ async function end() {
   const v = view!, n = v.lines.toLocaleString('en-US')
   keys.replaceChildren(...(last ? [el('kbd', {}, 'U'), ' undo'] : []))
   main.replaceChildren(el('section', { class: 'end' },
-    el('h1', {}, items.length ? 'That’s everything.' : v.lines ? 'Nothing stuck out.' : 'Nothing has changed.'),
+    el('h1', {}, items.length ? (v.more ? 'That’s the worst of it.' : 'That’s everything.') : v.lines ? 'Nothing stuck out.' : 'Nothing has changed.'),
     el('p', { class: 'why' }, !v.lines ? 'Run this again after your agent has done some work.' : e.message ? `Paste the message to ${v.agent === 'your agent' ? v.agent : v.agent} to get the rest fixed.` : items.length ? 'You can close this tab.' : `${n} changed ${v.lines === 1 ? 'line' : 'lines'} in ${v.files.length} ${v.files.length === 1 ? 'file' : 'files'}, and none of them matched anything Stickout looks for.`),
     ...(e.choices.length ? [el('ul', {}, ...e.choices.map(c => el('li', {}, el('span', {}, c.title), el('span', {}, c.label + (c.rule ? ', now a rule' : '')))))] : []),
     ...(v.lines ? [el('div', { class: 'acts' }, ...(e.message ? [copy(`Copy message for ${v.agent}`, e.message, true)] : []), copy('Copy receipt', e.receipt))] : []),
+    ...(v.more ? [el('p', { class: 'why more' }, `${v.more} more ${v.more === 1 ? 'was' : 'were'} left out to keep this short. Run stickout again to see ${v.more === 1 ? 'it' : 'them'}.`)] : []),
     ...(v.lines ? [el('p', { class: 'fine' }, FINE)] : [])))
 }
 

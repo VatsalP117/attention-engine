@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { stateDir } from './change.ts'
 import type { Door } from './doors.ts'
@@ -23,9 +23,12 @@ export type Choice = {
 export type Memory = {
   /** The files as they were when the session began. */
   base?: string
+  /** The commit it started on, and when. */
+  head?: string
+  at?: number
   prompts?: string[]
   /** Doors the agent was stopped at, and what the person said. */
-  doors?: { id: string; door: Omit<Door, 'verb'>; at: number; open?: boolean; answer?: string }[]
+  doors?: { id: string; door: Omit<Door, 'ok'>; at: number; open?: boolean; answer?: string }[]
   /** How often each finding was sent back by the stop hook. */
   bounced?: Record<string, number>
   /** What the person was last told about, so the same news is not repeated. */
@@ -50,6 +53,20 @@ export function load(root: string): State {
 
 /** Reads, changes and writes in one go. Hooks and the review page may both be running. */
 export function change(root: string, edit: (s: State) => void): State {
+  const unlock = lock(join(stateDir(root), 'lock'))
+  try { return save(root, edit) } finally { unlock() }
+}
+
+/** Several agents may run at once. A lock left behind by a crash is ignored after a moment. */
+function lock(path: string): () => void {
+  mkdirSync(dirname(path), { recursive: true })
+  for (let i = 0; i < 60; i++) {
+    try { mkdirSync(path); break } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25) }
+  }
+  return () => rmSync(path, { recursive: true, force: true })
+}
+
+function save(root: string, edit: (s: State) => void): State {
   const s = load(root)
   edit(s)
   const ids = Object.keys(s.sessions)
@@ -60,6 +77,7 @@ export function change(root: string, edit: (s: State) => void): State {
 }
 
 export function write(path: string, text: string) {
+  if (existsSync(path)) path = realpathSync(path) // keep a link a link
   if (!existsSync(dirname(path))) mkdirSync(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}.tmp`
   writeFileSync(tmp, text)

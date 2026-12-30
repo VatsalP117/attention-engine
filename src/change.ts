@@ -15,6 +15,8 @@ export type Change = {
   files: FileDiff[]
   brief: Brief
   session?: Session
+  /** The starting point was recorded as the session began, so everything after it is the agent's. */
+  exact?: boolean
   /** Judge the change alone, as a pipeline must: nothing is excused by a prompt. */
   strict?: boolean
   before(path: string): string
@@ -28,7 +30,7 @@ const list = (root: string, tree: string) => new Set((tryGit(root, ['ls-tree', '
 
 /** An answer speaks for itself. A bare yes only means something next to its question. */
 export const YES = /^\s*(yes|yep|yeah|yup|ok(ay)?|sure|go ahead|go for it|do it|do that|approved?|confirmed?|correct|please do|fine)\b(?!.*\b(but|not|don'?t|keep|except)\b)/i
-export const meant = (question: string, answer: string) => YES.test(answer) ? `${answer} ${question.replace(/[?.!]+/g, ',')}` : answer
+export const meant = (question: string, answer: string) => YES.test(answer) ? `${answer.replace(/[.!]+$/, '')}, ${question.replace(/^(should|can|may|shall) (i|we) /i, '').replace(/[?.!]+/g, '')}` : /^\s*(no|nope)\b|\b(absolutely not|do not|don'?t)\b/i.test(answer) ? '' : answer
 
 /** Notes a prompt points at count as part of what was asked. */
 export function notes(root: string, base: string, prompts: string[]): string[] {
@@ -76,8 +78,18 @@ export function readMany(root: string, tree: string, paths: string[], limit = 24
   return out
 }
 
-/** Worktree state, kept inside .git so nothing shows up in the repository. */
-export const stateDir = (root: string) => resolve(root, git(root, ['rev-parse', '--git-path', 'stickout']).trim())
+/** Kept inside .git so nothing shows up in the repository. Shared by its worktrees, since one agent may use several. */
+export const stateDir = (root: string) => resolve(root, git(root, ['rev-parse', '--git-common-dir']).trim(), 'stickout')
+
+export type Start = { base?: string; head?: string; at?: number }
+
+/** Where a session's own work begins. After a pull or a switch of branch, older commits by others are not its work. */
+export function startOf(root: string, m: Start | undefined, began: number): { base: string; exact: boolean } {
+  const older = commitBefore(root, m?.at ?? began) ?? EMPTY_TREE
+  if (!m?.base || tryGit(root, ['cat-file', '-e', m.base]) === null) return { base: older, exact: false }
+  const moved = m.head && older !== EMPTY_TREE && tryGit(root, ['merge-base', '--is-ancestor', older, m.head]) === null
+  return moved ? { base: older, exact: false } : { base: m.base, exact: true }
+}
 
 export type Picked = { change: Change; since: string }
 
@@ -87,7 +99,7 @@ const ago = (ms: number) => {
 }
 
 /** The change worth looking at: the latest agent session that left a mark here, or the work in progress. */
-export function pickChange(root: string, ref?: string, recorded?: (id: string) => string | undefined): Picked {
+export function pickChange(root: string, ref?: string, recorded?: (id: string) => Start | undefined): Picked {
   const now = snapshot(root)
   if (ref) {
     const base = tryGit(root, ['merge-base', ref, 'HEAD'])?.trim() || git(root, ['rev-parse', '--verify', `${ref}^{tree}`]).trim()
@@ -97,10 +109,10 @@ export function pickChange(root: string, ref?: string, recorded?: (id: string) =
   let tried = 0
   for (const s of sessions(root)) {
     if (++tried > 6) break
-    const base = recorded?.(s.id) ?? commitBefore(root, s.start) ?? EMPTY_TREE
+    const known = startOf(root, recorded?.(s.id), s.start), base = known.base
     if (tryGit(root, ['diff', '--quiet', base, now]) !== null) continue
     if (!s.edited.length && !s.commands.length) continue
-    return { change: makeChange(root, base, now, s), since: `since you asked ${s.tool === 'claude' ? 'Claude' : 'Codex'}, ${ago(s.start)}` }
+    return { change: { ...makeChange(root, base, now, s), exact: known.exact }, since: `since you asked ${s.tool === 'claude' ? 'Claude' : 'Codex'}, ${ago(s.start)}` }
   }
   const base = fallbackBase(root)
   return { change: makeChange(root, base, now), since: base === EMPTY_TREE ? 'in this repository' : `since ${git(root, ['log', '-1', '--format=%h', base]).trim()}` }

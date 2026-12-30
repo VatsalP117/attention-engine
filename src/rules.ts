@@ -21,7 +21,11 @@ const parse = (text: string | null): Book => {
   } catch { return { rules: [], allowed: [] } }
 }
 
-export const readBook = (root: string): Book => parse(existsSync(join(root, RULES)) ? readFileSync(join(root, RULES), 'utf8') : null)
+export function readBook(root: string): Book {
+  const text = existsSync(join(root, RULES)) ? readFileSync(join(root, RULES), 'utf8') : ''
+  if (text.trim()) try { JSON.parse(text) } catch { throw new Error(`${RULES} is not valid JSON, so no rule can be checked. Fix the file and try again.`) }
+  return parse(text || null)
+}
 export const bookAt = (root: string, tree: string): Book => parse(fileAt(root, tree, RULES))
 export const saveBook = (root: string, b: Book) => write(join(root, RULES), JSON.stringify(b, null, 2) + '\n')
 

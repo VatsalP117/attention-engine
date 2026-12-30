@@ -9,7 +9,7 @@ import { put, repo, run } from './repo.ts'
 const BIN = resolve('dist/stickout.mjs')
 const home = mkdtempSync(join(tmpdir(), 'stickout-home-'))
 const env = { ...process.env, STICKOUT_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'), NO_COLOR: '1', STICKOUT_DEBUG: '1', GITHUB_BASE_REF: '' }
-const cli = (root: string, ...args: string[]) => { const r = spawnSync(process.execPath, [BIN, ...args], { cwd: root, encoding: 'utf8', env }); return { out: r.stdout + r.stderr, code: r.status } }
+const cli = (root: string, ...args: string[]) => { const r = spawnSync(process.execPath, [BIN, ...args], { cwd: root, encoding: 'utf8', env: { ...env, STICKOUT_DEBUG: '' } }); return { out: r.stdout + r.stderr, code: r.status } }
 const fire = (root: string, event: string, more: object = {}, tool = 'claude') => {
   const out = execFileSync(process.execPath, [BIN, 'hook', tool], { cwd: root, encoding: 'utf8', env, input: JSON.stringify({ session_id: 's1', cwd: root, hook_event_name: event, ...more }) })
   return out ? JSON.parse(out) : null
@@ -106,4 +106,44 @@ test('check: a broken rule fails, an accepted exception and a request do not', (
   assert.equal(fire(root, 'Stop'), null)
   assert.match(readFileSync(join(root, '.stickout/rules.json'), 'utf8'), /asked for in the prompt/)
   assert.equal(cli(root, 'check', '--base', 'main').code, 0)
+})
+
+const DROP = 'psql -c "DROP TABLE users"'
+test('an answer opens only the door it is about', () => {
+  for (const [q, a] of [['What about nicknames?', 'Drop users.nickname'], ['Drop users?', 'Drop users? No, absolutely not'], ['Should the users page show avatars?', 'No'], ['Show avatars?', 'Yes']] as const) {
+    const root = repo({}); say(root, 'close accounts'); bash(root, 'psql -c "ALTER TABLE users DROP COLUMN nickname"'); bash(root, DROP)
+    answers(root, q, a); assert.ok(bash(root, DROP), a)
+  }
+  const root = repo({}); say(root, 'fix the build')
+  bash(root, 'git push --force origin feature'); answers(root, 'Push?', 'Overwrite feature')
+  assert.equal(bash(root, 'git push --force origin feature'), undefined)
+  assert.ok(bash(root, 'git push --force origin main'))
+})
+test('worktrees share what was asked, and a bad path does not lose it', () => {
+  const root = repo({}), other = join(root, '..', `wt-${Date.now()}`)
+  run(root, 'worktree', 'add', '-q', other)
+  say(root, 'drop the users table'); assert.equal(bash(other, DROP), undefined)
+  const nested = repo({}); put(nested, { 'inner/x': '1', 'ok.ts': '1' }); execFileSync('git', ['init', '-q'], { cwd: join(nested, 'inner') })
+  say(nested, 'drop the users table'); assert.equal(bash(nested, DROP), undefined)
+  assert.doesNotMatch(cli(nested, '--print').out, /could not finish/)
+})
+test('work that came with another branch is not the agent’s', () => {
+  const root = repo({})
+  run(root, 'checkout', '-qb', 'team'); put(root, { 'migrations/1.sql': 'alter table users drop column nick;\n' }); run(root, 'add', '-A')
+  execFileSync('git', ['-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-qm', 'theirs'], { cwd: root, env: { ...process.env, GIT_COMMITTER_DATE: '2026-01-05T00:00:00Z', GIT_AUTHOR_DATE: '2026-01-05T00:00:00Z' } })
+  run(root, 'checkout', '-q', 'main'); say(root, 'add a footer to the page'); run(root, 'checkout', '-q', 'team')
+  assert.equal(fire(root, 'Stop'), null)
+})
+test('rule files: every way of writing is stopped, reading and copying out are not', () => {
+  const root = repo({}); say(root, 'fix it')
+  for (const c of ["echo '{}'>.stickout/rules.json", 'cd .stickout && rm rules.json']) assert.ok(bash(root, c), c)
+  assert.equal(bash(root, 'cp .stickout/rules.json /tmp/backup.json'), undefined)
+})
+test('check: a broken rules file and a shallow clone are errors, not passes', () => {
+  const root = repo({ '.stickout/rules.json': '{"rules":[{"id":"data-loss","kind":"data-loss","label":"x","since":"x"}],}' })
+  assert.equal(cli(root, 'check').code, 2)
+  const full = repo({ 'migrations/1.sql': 'drop table old;\n', '.stickout/rules.json': '{"rules":[{"id":"data-loss","kind":"data-loss","label":"x","since":"x"}]}' })
+  put(full, { 'a.txt': '1' }); run(full, 'add', '-A'); run(full, 'commit', '-qm', 'b')
+  const shallow = join(full, '..', `sh-${Date.now()}`); execFileSync('git', ['clone', '-q', '--depth', '1', `file://${full}`, shallow])
+  const r = cli(shallow, 'check'); assert.equal(r.code, 2); assert.match(r.out, /fetch-depth: 0/)
 })

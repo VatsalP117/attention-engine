@@ -12,7 +12,7 @@ const write = (rows: unknown[]) => {
 }
 const T = (s: number) => new Date(Date.UTC(2026, 11, 31, 10, 0, s)).toISOString()
 
-// Made up from the Codex source. Still to be checked against real session files.
+// The new shape matches session files written by Codex 0.180. The scripted call with exec_command is from its source.
 test('codex: new prompt shape, old shape, and both at once', () => {
   const item = (text: string, s: number) => ({ timestamp: T(s), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', id: 'x', content: [{ type: 'text', text, text_elements: [] }] } } })
   const old = (text: string, s: number) => ({ timestamp: T(s), type: 'event_msg', payload: { type: 'user_message', message: text } })

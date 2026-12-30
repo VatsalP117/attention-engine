@@ -1,4 +1,4 @@
-import { REMOVE } from '../brief.ts'
+import { names, REMOVE } from '../brief.ts'
 import { inString, isComment, isDoc, isGenerated, isSource, isTest, lang, lead } from '../lang.ts'
 import type { Finding } from '../types.ts'
 import { base, finding, groupBy, list, runAt, spots, undo, type Check, type Spot } from './kit.ts'
@@ -38,7 +38,9 @@ export const guardRemoved: Check = c => {
       hits.push({ s, name })
     }
   }
-  return [...groupBy(hits, h => h.name)].map(([name, hs]) => finding({
+  // Someone who names the check and says it can go has already decided.
+  const told = (name: string) => c.brief.sentences.some(s => names(s, name) && /\b(no longer|not need|n't need|unneeded|instead of|without|replac\w*|remov\w*|drop\w*|delet\w*)\b/.test(s) && !/\b(keep|don't (remove|drop|delete|touch)|never|must)\b/.test(s))
+  return [...groupBy(hits, h => h.name)].filter(([name]) => !told(name)).map(([name, hs]) => finding({
     kind: 'guard-removed', subject: name.replace('@', ''), weight: 94, spots: hs.map(h => h.s),
     title: 'It removed a permission check', why: `${name} no longer runs here. Check who can reach this code now.`,
     rule: { label: 'Never remove a permission check without asking' },

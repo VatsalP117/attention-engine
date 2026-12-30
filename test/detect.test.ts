@@ -89,6 +89,8 @@ test('a removed permission check', () => {
   is(['guard-removed'], { 'r.js': r }, { 'r.js': r.replace('requireAuth, ', '') })
   is([], { 'r.js': r }, { 'r.js': r.replace("router.get('/users', requireAuth, list)\n", '') })
   is([], { 'r.js': r }, { 'r.js': 'router.use(requireAuth)\n' + r.replace('requireAuth, ', '') })
+  is([], { 'r.js': r }, { 'r.js': r.replace('requireAuth, ', '') }, 'the users list no longer needs requireAuth')
+  is(['guard-removed'], { 'r.js': r }, { 'r.js': r.replace('requireAuth, ', '') }, 'speed up the users list, but keep requireAuth')
   const f = 'export function del(user, id) {\n  if (!user.isAdmin) {\n    throw new Error("no")\n  }\n  return db.del(id)\n}\n'
   is(['guard-removed'], { 'f.js': f }, { 'f.js': f.replace(/  if[^]*?\n  \}\n/, '') })
   is(['guard-removed'], { 'v.py': '@login_required\ndef view(r):\n    return 1\n' }, { 'v.py': 'def view(r):\n    return 1\n' })

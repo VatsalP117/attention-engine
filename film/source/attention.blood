@@ -1,0 +1,649 @@
+/// Attention. One ball is your attention: agents drain it, then three surprises are all that is left to look at.
+/// 120 BPM, one beat is 0.5 s. Assets come from make_assets.py, sound from make_sound.py.
+namespace bloodshot.attention
+
+priv const DIR: str = "assets/launch"
+priv const END_S: f32 = 33.0
+priv const SLOT: u8 = 16u8
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn c01(x: f32) -> f32 { ui.clamp01(x) }
+priv fn sm(x: f32) -> f32 { let u = c01(x); u * u * (3.0 - 2.0 * u) }
+priv fn lerp(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+priv fn out3(x: f32) -> f32 { let u = 1.0 - c01(x); 1.0 - u * u * u }
+priv fn spring(u: f32) -> f32 {
+    if u <= 0.0 { 0.0 } else { 1.0 - std.f32.exp(-11.0 * u) * (std.f32.cos(16.0 * u) + 0.69 * std.f32.sin(16.0 * u)) }
+}
+priv fn dip(d: f32) -> f32 { if d <= 0.0 { 0.0 } else { std.f32.exp(-8.0 * d) * std.f32.sin(20.0 * d) } }
+priv fn hash(a: u64, b: u64) -> f32 {
+    let x = std.f32.sin(a.to_f32() * 12.9898 + b.to_f32() * 78.233) * 437.585
+    x - std.f32.floor(x)
+}
+priv fn srgb(r: u8, g: u8, b: u8) -> bloodshot.V3 { bloodshot.V3.srgb(r, g, b) }
+
+// ---- Ball choreography -------------------------------------------------------------------------
+
+/// One contact: at time t the ball's underside is at (x, y, z). h is the arc height on the way here.
+@derive(Copy)
+priv struct Hop { t: f32, x: f32, y: f32, z: f32, h: f32 }
+priv fn hp(t: f32, x: f32, y: f32, z: f32, h: f32) -> Hop { Hop { t, x, y, z, h } }
+
+/// Returns underside position plus a stretch factor (positive tall, negative squashed).
+priv fn ball_at(k: [Hop], t: f32) -> (bloodshot.V3, f32) {
+    let n = k.len
+    if t < k[0].t { return (v(k[0].x, k[0].y, k[0].z), 0.0) }
+    for i in 0..(n - 1) {
+        let a = k[i]
+        let b = k[i + 1]
+        if t >= a.t && t < b.t {
+            let u = (t - a.t) / (b.t - a.t)
+            let y = lerp(a.y, b.y, u) + 4.0 * b.h * u * (1.0 - u)
+            let fast = std.f32.min(1.0, b.h / 1.4) * (2.0 * u - 1.0).abs() * 0.16
+            let hit = std.f32.min(1.0, a.h / 1.2) * 0.42 * std.f32.exp(-(t - a.t) * 20.0)
+            return (v(lerp(a.x, b.x, u), y, lerp(a.z, b.z, u)), fast - hit)
+        }
+    }
+    let e = k[n - 1]
+    (v(e.x, e.y, e.z), 0.0 - std.f32.min(1.0, e.h / 1.2) * 0.42 * std.f32.exp(-(t - e.t) * 11.0) * std.f32.cos((t - e.t) * 24.0))
+}
+
+priv fn ball_pose(k: [Hop], t: f32, r: f32) -> bloodshot.Transform3D {
+    let (p, st) = ball_at(k, t)
+    let sy = 1.0 + st
+    let sx = 1.0 / std.f32.sqrt(sy)
+    bloodshot.Transform3D.at(v(p.x, p.y + r * sy, p.z)).scaled(r * sx, r * sy, r * sx)
+}
+
+/// heat 1 is full attention, 0 is burnt out. glow adds light for the dark scenes.
+priv fn ball_mat(r: Film, heat: f32, glow: f32) -> bloodshot.Material3D {
+    let col = v(0.33, 0.33, 0.35).lerp(v(0.93, 0.055, 0.012), sm(heat))
+    bloodshot.Material3D {
+        albedo: col, roughness: 0.32, clearcoat: 1.0, coat_roughness: 0.05, shadow_group: 1u8
+        emission: v(1.0, 0.06, 0.012).mul(glow), emissive_map: r.white
+    }
+}
+
+// ---- Rig ---------------------------------------------------------------------------------------
+
+priv struct Word { x0: f32, x1: f32, lx: f32, ly: f32, gl: Vec<u64>, gx: Vec<f32> }
+priv struct Phrase { w: f32, words: Vec<Word> }
+
+pub struct Film {
+    priv glyphs: Vec<bloodshot.MeshId>
+    priv phrases: Vec<Phrase>
+    priv ball: bloodshot.MeshId
+    priv slab: bloodshot.MeshId
+    priv big: bloodshot.MeshId
+    priv blk: bloodshot.MeshId
+    priv ring: bloodshot.MeshId
+    priv cyc: bloodshot.MeshId
+    priv panel: bloodshot.MeshId
+    priv white: bloodshot.Map3D
+    priv cards: Vec<bloodshot.Map3D>
+    priv finds: Vec<bloodshot.Map3D>
+    priv digits: bloodshot.DisplayLine
+    priv caps: Vec<bloodshot.DisplayLine>
+}
+
+priv fn put(mut s: bloodshot.Scene3D, m: bloodshot.MeshId, a: bloodshot.Transform3D, b: bloodshot.Transform3D, mat: bloodshot.Material3D) {
+    let d = a.origin.distance_sq(b.origin) + a.x.distance_sq(b.x) + a.y.distance_sq(b.y)
+    if d < 0.00000001 { s.instance(m, a, mat) } else { s.moving_instance(m, a, b, mat) }
+}
+
+priv fn view(eye: bloodshot.V3, aim: bloodshot.V3, fov: f32, focus: f32, lens: f32, roll: f32) -> bloodshot.Camera3D {
+    bloodshot.Camera3D { eye, target: aim, fov_y_deg: fov, focus_distance: focus, lens_radius: lens, roll_deg: roll }
+}
+
+priv fn open_white(r: Film, mut s: bloodshot.Scene3D, a: bloodshot.Camera3D, b: bloodshot.Camera3D, floor: bool, haze: f32) {
+    s.begin_shutter(a, b, bloodshot.Trace3D {
+        spp: 8u32, bounces: 4u32, denoise_passes: 2u32, environment: v(1.0, 1.01, 1.03), exposure: 1.15
+        fog: bloodshot.Fog { density: haze, start_m: 14.0, color: v(1.0, 1.02, 1.06) }
+    })
+    if floor {
+        s.instance(r.cyc, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.90, 0.905, 0.92), roughness: 0.6 })
+    }
+    let at = a.target
+    s.silk(r.panel, at.add(v(-6.0, 11.0, 7.0)), v(7.0, 0.0, 3.0), v(0.0, 5.0, -5.0), v(9.0, 8.8, 8.4))
+}
+
+priv fn open_dark(r: Film, mut s: bloodshot.Scene3D, a: bloodshot.Camera3D, b: bloodshot.Camera3D, key: f32) {
+    s.begin_shutter(a, b, bloodshot.Trace3D {
+        spp: 8u32, bounces: 4u32, denoise_passes: 2u32, environment: v(0.006, 0.007, 0.010), exposure: 1.6
+    })
+    let at = a.target
+    s.silk(r.panel, at.add(v(-7.0, 9.0, 5.0)), v(6.0, 0.0, 4.0), v(0.0, 4.0, -4.0), v(5.0, 5.2, 5.8).mul(key))
+    s.silk(r.panel, at.add(v(8.0, 6.0, -9.0)), v(6.0, 0.0, 5.0), v(0.0, 4.0, 2.0), v(5.0, 6.0, 9.0).mul(key))
+    s.set_light_specular(0.0)
+}
+
+/// A small window for the ball to reflect, so it reads as a sphere against black.
+priv fn window(r: Film, mut s: bloodshot.Scene3D, p: bloodshot.V3, power: f32) {
+    s.silk(r.panel, p.add(v(-2.6, 3.4, 3.6)), v(2.0, 0.0, 1.44), v(-0.8, 1.6, -1.1), v(1.0, 0.97, 0.93).mul(power))
+}
+priv fn glow(r: Film, mut s: bloodshot.Scene3D, p: bloodshot.V3, power: f32) {
+    if power <= 0.001 { return }
+    s.point_light(r.panel, bloodshot.PointLight3D { position: p, intensity: v(1.0, 0.16, 0.05).mul(power), softening2: 0.05, radius: 0.3, ignore: 1u8 })
+}
+
+// ---- 3D words ----------------------------------------------------------------------------------
+
+priv fn letter(x: f32, t: f32, hit: f32, dist: f32, k: f32, leave: f32, lift: f32) -> bloodshot.Transform3D {
+    let up = spring(t - (hit - 0.28) - dist * 0.022)
+    let gone = c01((t - leave - dist * 0.01) / 0.22)
+    let press = 1.0 - 0.34 * dip(t - hit) * std.f32.exp(-dist * dist * 0.22)
+    bloodshot.Transform3D.at(v(x, (up - 1.0) * 1.9 * k - gone * gone * 2.4 * k + lift, 0.0)).scaled(k, k * press, k)
+}
+
+/// Every word springs up out of the floor just before the ball lands on it.
+priv fn words(r: Film, mut s: bloodshot.Scene3D, ph: u64, k: f32, hits: [f32], leave: f32, t0: f32, t1: f32, mat: bloodshot.Material3D) {
+    let p = r.phrases[ph]
+    let lift: f32 = if ph == 1 { 0.32 } else { 0.0 }
+    for wi in 0..p.words.len() {
+        let w = p.words[wi]
+        for i in 0..w.gl.len() {
+            let gx = w.gx[i]
+            let dist = (gx + 0.35 - w.lx).abs()
+            let x = (gx - p.w * 0.5) * k
+            if t1 < hits[wi] - 0.3 { continue }
+            put(mut s, r.glyphs[w.gl[i]], letter(x, t0, hits[wi], dist, k, leave, lift), letter(x, t1, hits[wi], dist, k, leave, lift), mat)
+        }
+    }
+}
+priv fn on_word(r: Film, ph: u64, wi: u64, k: f32, t: f32, h: f32) -> Hop {
+    let p = r.phrases[ph]
+    hp(t, (p.words[wi].lx - p.w * 0.5) * k, p.words[wi].ly * k, 0.0, h)
+}
+priv fn stop_x(r: Film, ph: u64, k: f32, rad: f32) -> f32 { r.phrases[ph].w * 0.5 * k + rad + 0.12 * k }
+
+priv fn ink() -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.006, 0.006, 0.008), roughness: 0.45, specular_weight: 0.55 }
+}
+priv fn chalk(r: Film) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: v(0.85, 0.85, 0.88), roughness: 0.45, emission: v(0.26, 0.26, 0.28), emissive_map: r.white }
+}
+
+// ---- Scenes ------------------------------------------------------------------------------------
+
+/// 0.0 to 3.75: "Your attention" and the ball is the full stop.
+priv fn s_open(r: Film, mut s: bloodshot.Scene3D, t0: f32, t1: f32) {
+    let k: f32 = 1.35
+    let rad: f32 = 0.36
+    let sx = stop_x(r, 0, k, rad)
+    let hops: Vec<Hop> = [
+        hp(-0.5, -8.4, 7.5, 0.0, 0.0), hp(0.5, -7.2, 0.0, 0.0, 1.2)
+        on_word(r, 0, 0, k, 1.0, 1.7), on_word(r, 0, 1, k, 1.5, 1.8), hp(2.0, sx, 0.0, 0.0, 1.7), hp(2.3, sx, 0.0, 0.0, 0.42)
+        hp(2.5, sx, 0.0, 0.0, 0.10), hp(3.42, sx, 0.0, 0.0, 0.0), hp(4.1, sx + 1.5, 9.0, 0.0, 2.0)
+    ]
+    let cam: fn(f32) -> bloodshot.Camera3D = { t =>
+        let u = sm(t / 2.2)
+        let push = t * 0.22
+        view(v(lerp(-3.6, 0.5, u), lerp(1.6, 2.3, u), lerp(11.5, 16.6, u) - push), v(lerp(-4.4, 0.35, u), lerp(1.7, 1.15, u), 0.0), 33.0, lerp(12.0, 16.4, u) - push, 0.05, 0.0)
+    }
+    open_white(r, mut s, cam(t0), cam(t1), true, 0.0)
+    words(r, mut s, 0, k, [1.0, 1.5], 99.0, t0, t1, ink())
+    put(mut s, r.ball, ball_pose(hops, t0, rad), ball_pose(hops, t1, rad), ball_mat(r, 1.0, 0.0))
+}
+
+priv const CARDS: u64 = 25
+priv fn land(i: u64) -> f32 {
+    if i < 5 { 4.0 + 0.5 * i.to_f32() } else if i < 13 { 6.0 + 0.25 * (i - 4).to_f32() } else { 8.0 + 0.125 * (i - 12).to_f32() }
+}
+priv fn card_x(f: f32) -> f32 { f * 2.85 }
+priv fn card_y(f: f32) -> f32 { 0.0 - f * 0.78 }
+priv fn index_at(t: f32) -> f32 {
+    for i in 0..(CARDS - 1) {
+        if t < land(i + 1) {
+            return i.to_f32() + std.f32.max(-0.8, (t - land(i)) / (land(i + 1) - land(i)))
+        }
+    }
+    (CARDS - 1).to_f32()
+}
+priv fn index_soft(t: f32) -> f32 {
+    let sum: f32 = 0.0
+    for j in 0..9 { sum += index_at(t + (j.to_f32() - 4.0) * 0.07) }
+    sum / 9.0
+}
+priv fn card_pose(i: u64, t: f32) -> bloodshot.Transform3D {
+    let f = i.to_f32()
+    let d = t - land(i)
+    let sway = std.f32.sin(t * 1.7 + f * 2.1)
+    let grow = std.f32.max(0.002, spring(d + 1.15))
+    let knock = dip(d)
+    let side: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+    let fall = c01((d - 0.55) / 0.9)
+    bloodshot.Transform3D.at(v(card_x(f), card_y(f) - 0.42 * knock - 5.0 * fall * fall, 0.0))
+        .yaw(0.16 * sway).pitch(-0.35 * knock).rotated_about(v(0.0, 0.0, 1.0), side * (0.03 + 0.16 * knock + 0.5 * fall))
+        .scaled(grow, grow, grow)
+}
+
+/// 3.75 to 10: the treadmill. Prompts arrive faster and faster and the ball drains.
+priv fn s_grind(r: Film, mut s: bloodshot.Scene3D, t0: f32, t1: f32) {
+    let hops: Vec<Hop> = [hp(3.4, -1.6, 6.0, 0.0, 0.0)]
+    for i in 0..CARDS {
+        let f = i.to_f32()
+        let gap = if i == 0 { 0.5 } else { land(i) - land(i - 1) }
+        hops.push(hp(land(i), card_x(f), card_y(f) + 0.75, 0.0, std.f32.max(0.42, 5.6 * gap * gap)))
+    }
+    let last = (CARDS - 1).to_f32()
+    hops.push(hp(10.1, card_x(last) + 2.4, card_y(last) - 9.0, 0.0, 1.5))
+    let cam: fn(f32) -> bloodshot.Camera3D = { t =>
+        let f = index_soft(t)
+        let chaos = sm((t - 6.0) / 3.5)
+        let eye = v(card_x(f) + lerp(-2.2, 2.4, chaos), card_y(f) + 1.3 + 0.5 * chaos, lerp(10.0, 8.6, chaos))
+        view(eye, v(card_x(f) + 0.35, card_y(f) + 0.55, 0.0), 36.0, lerp(10.2, 9.0, chaos), 0.05, 5.0 * chaos * std.f32.sin(t * 5.0))
+    }
+    open_white(r, mut s, cam(t0), cam(t1), false, 0.0)
+    let tint: Vec<bloodshot.V3> = [srgb(38u8, 72u8, 255u8), srgb(238u8, 240u8, 52u8), srgb(17u8, 17u8, 20u8), srgb(255u8, 150u8, 208u8), srgb(40u8, 214u8, 150u8), srgb(190u8, 176u8, 255u8)
+                                   srgb(38u8, 72u8, 255u8), srgb(17u8, 17u8, 20u8), srgb(238u8, 240u8, 52u8), srgb(255u8, 150u8, 208u8), srgb(40u8, 214u8, 150u8), srgb(190u8, 176u8, 255u8)]
+    let mid = index_soft(t0)
+    for i in 0..CARDS {
+        if (i.to_f32() - mid).abs() > 4.5 { continue }
+        let a = card_pose(i, t0)
+        let b = card_pose(i, t1)
+        let body = bloodshot.Material3D { albedo: tint[i % 12], roughness: 0.4, specular_weight: 0.5, clearcoat: 0.12, coat_roughness: 0.1 }
+        put(mut s, r.slab, a, b, body)
+        let lift = bloodshot.Transform3D.at(v(0.0, 0.0, 0.133)).scaled(2.3, 1.5, 1.0)
+        put(mut s, r.panel, a.compose(lift), b.compose(lift), bloodshot.Material3D { albedo: v(1.0, 1.0, 1.0), albedo_map: r.cards[i % 12].clamp(), roughness: 0.4, specular_weight: 0.5, clearcoat: 0.12, coat_roughness: 0.1 })
+    }
+    let drain = c01((t0 - 5.0) / 4.4)
+    let rad = lerp(0.40, 0.26, drain)
+    put(mut s, r.ball, ball_pose(hops, t0, rad), ball_pose(hops, t1, rad), ball_mat(r, 1.0 - drain, 0.0))
+}
+
+/// 10 to 13: lights out. "Agents don't get tired" / "You do" and a flat grey full stop.
+priv fn s_tired(r: Film, mut s: bloodshot.Scene3D, t0: f32, t1: f32) {
+    let rad: f32 = 0.30
+    let k2: f32 = 1.7
+    let sx = stop_x(r, 2, k2, rad)
+    let hops: Vec<Hop> = [hp(11.4, sx + 0.8, 7.0, 0.0, 0.0), hp(12.0, sx, 0.0, 0.0, 1.2), hp(12.22, sx, 0.0, 0.0, 0.12)]
+    let cam: fn(f32) -> bloodshot.Camera3D = { t => view(v(0.3, 2.0, 16.4 - (t - 10.0) * 0.5), v(0.1, 1.05, 0.0), 33.0, 16.2 - (t - 10.0) * 0.5, 0.05, 0.0) }
+    open_dark(r, mut s, cam(t0), cam(t1), 2.4)
+    s.instance(r.cyc, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.012, 0.012, 0.015), roughness: 0.22 })
+    if t0 < 11.6 { words(r, mut s, 1, 0.98, [10.12, 10.25, 10.5, 10.75], 11.25, t0, t1, chalk(r)) }
+    words(r, mut s, 2, k2, [11.55, 11.8], 99.0, t0, t1, chalk(r))
+    put(mut s, r.ball, ball_pose(hops, t0, rad), ball_pose(hops, t1, rad), ball_mat(r, 0.0, 0.0))
+    window(r, mut s, v(sx, 0.4, 0.0), 26.0)
+    s.set_light_specular(0.0)
+}
+
+priv const NX: u64 = 58
+priv const NZ: u64 = 40
+priv const SPECIAL: [(u64, u64); 3] = [(20, 23), (30, 15), (38, 25)]
+priv fn special_of(i: u64, j: u64) -> Option<u64> {
+    for q in 0..3 { if SPECIAL[q].0 == i && SPECIAL[q].1 == j { return .Some(q) } }
+    .None
+}
+priv fn field_h(i: u64, j: u64, t: f32) -> f32 {
+    let x = (i.to_f32() - 28.5) * 0.5
+    let z = (j.to_f32() - 24.0) * 0.5
+    let d = std.f32.sqrt(x * x + z * z)
+    let wild = 0.35 + 1.0 * hash(i, j) + 0.40 * std.f32.sin(x * 0.9 + t * 2.4) * std.f32.cos(z * 0.8 - t * 1.7)
+    let stand = std.f32.max(0.12, lerp(0.6, wild, sm((d - 0.7) / 1.2)))
+    let a = t - 15.0 - d / 13.0
+    let crest = 0.9 * std.f32.exp(-(a * 9.0) * (a * 9.0)) * sm((d - 0.6) / 1.5)
+    let sunk = if a > 0.0 { 1.0 - std.f32.exp(-a * 11.0) } else { 0.0 }
+    let gate = if t < 15.0 { 0.0 } else { 1.0 }
+    let base = lerp(stand, 0.05, sunk) + crest * gate
+    match special_of(i, j) {
+        .Some(q) => base + 2.5 * spring(t - 16.5 - 0.25 * q.to_f32())
+        .None => base
+    }
+}
+
+/// 13 to 18: 4,218 changed lines. The ones you expected sink. Three do not.
+priv fn s_field(r: Film, mut s: bloodshot.Scene3D, t0: f32, t1: f32) {
+    let cam: fn(f32) -> bloodshot.Camera3D = { t =>
+        let u = (t - 13.0) / 5.0
+        let kick = 0.25 * dip(t - 15.0)
+        view(v(lerp(-3.4, 2.6, u), lerp(5.6, 6.6, u) + kick, lerp(12.6, 11.4, u)), v(lerp(-0.4, 0.2, u), 2.3 + kick, -2.0), 37.0, 12.8, 0.07, 0.0)
+    }
+    let fire = sm((t0 - 13.95) / 0.75)
+    open_dark(r, mut s, cam(t0), cam(t1), lerp(1.15, 0.5, sm((t0 - 15.0) / 1.2)))
+    s.instance(r.cyc, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.010, 0.010, 0.013), roughness: 0.25 })
+    for i in 0..NX {
+        for j in 0..NZ {
+            let x = (i.to_f32() - 28.5) * 0.5
+            let z = (j.to_f32() - 24.0) * 0.5
+            let h0 = field_h(i, j, t0)
+            let h1 = field_h(i, j, t1)
+            let tone = hash(j + 7, i + 3)
+            let mat = match special_of(i, j) {
+                .Some(q) => {
+                    let on = sm((t0 - 16.45 - 0.25 * q.to_f32()) / 0.15)
+                    bloodshot.Material3D { albedo: v(0.7, 0.7, 0.72).lerp(v(0.93, 0.055, 0.012), on), roughness: 0.35, emission: v(1.0, 0.07, 0.012).mul(on * 0.75), emissive_map: r.white }
+                }
+                .None => {
+                    let col = if tone > 0.84 { v(0.03, 0.62, 0.32) } else if tone > 0.76 { v(0.75, 0.13, 0.30) } else { v(0.62, 0.62, 0.66).mul(0.45 + tone * 0.6) }
+                    bloodshot.Material3D { albedo: col, roughness: 0.45 }
+                }
+            }
+            let a = bloodshot.Transform3D.at(v(x, h0 * 0.5, z)).scaled(1.0, h0, 1.0)
+            let b = bloodshot.Transform3D.at(v(x, h1 * 0.5, z)).scaled(1.0, h1, 1.0)
+            put(mut s, r.blk, a, b, mat)
+        }
+    }
+    let rad = lerp(0.34, 0.50, fire)
+    let base: fn(f32) -> f32 = { t => if t < 15.0 { 0.6 } else { lerp(0.6, 0.05, 1.0 - std.f32.exp(-(t - 15.0) * 11.0)) } }
+    let hops: Vec<Hop> = [hp(13.0, 0.0, 0.6, 0.0, 0.0), hp(13.5, 0.0, 0.6, 0.0, 0.5), hp(14.0, 0.0, 0.6, 0.0, 0.9), hp(15.0, 0.0, 0.6, 0.0, 2.7)]
+    let drop0 = v(0.0, base(t0) - 0.6, 0.0)
+    let drop1 = v(0.0, base(t1) - 0.6, 0.0)
+    let a = ball_pose(hops, t0, rad)
+    let b = ball_pose(hops, t1, rad)
+    let a2 = bloodshot.Transform3D { origin: a.origin.add(drop0), ..a }
+    let b2 = bloodshot.Transform3D { origin: b.origin.add(drop1), ..b }
+    put(mut s, r.ball, a2, b2, ball_mat(r, fire, fire * 0.22))
+    window(r, mut s, a2.origin, 14.0)
+    let burst = if t0 >= 15.0 { std.f32.exp(-(t0 - 15.0) * 3.0) * 60.0 } else { 0.0 }
+    glow(r, mut s, a2.origin, fire * 9.0 + burst)
+}
+
+priv const GAP: f32 = 8.5
+priv fn whip(t: f32, a: f32) -> f32 {
+    let u = c01((t - a) / 0.62)
+    let w = 1.0 - u
+    if u < 0.5 { 4.0 * u * u * u } else { 1.0 - 4.0 * w * w * w }
+}
+priv fn find_pose(q: u64, t: f32) -> bloodshot.Transform3D {
+    let k = dip(t - 18.0 - 1.5 * q.to_f32())
+    bloodshot.Transform3D.at(v(q.to_f32() * GAP, 1.3 - 0.10 * k, 0.0)).pitch(-0.10 * k)
+}
+
+/// 18 to 22.5: the ball visits only the three that matter.
+priv fn s_three(r: Film, mut s: bloodshot.Scene3D, t0: f32, t1: f32) {
+    let hops: Vec<Hop> = [
+        hp(17.5, -4.0, 6.0, 0.0, 0.0), hp(18.0, 0.0, 2.6, 0.0, 0.8), hp(18.3, 0.0, 2.6, 0.0, 0.35), hp(18.95, 0.0, 2.6, 0.0, 0.0)
+        hp(19.5, GAP, 2.6, 0.0, 0.85), hp(19.8, GAP, 2.6, 0.0, 0.35), hp(20.45, GAP, 2.6, 0.0, 0.0)
+        hp(21.0, 2.0 * GAP, 2.6, 0.0, 0.85), hp(21.3, 2.0 * GAP, 2.6, 0.0, 0.35), hp(22.0, 2.0 * GAP, 2.6, 0.0, 0.0), hp(22.7, 2.0 * GAP + 4.0, 9.0, 0.0, 2.0)
+    ]
+    let cam: fn(f32) -> bloodshot.Camera3D = { t =>
+        let x = GAP * (whip(t, 18.95) + whip(t, 20.45))
+        let drift = (t - 18.0) * 0.12
+        view(v(x - 1.3 + drift, 2.5, 9.6 - drift), v(x, 1.95, 0.0), 33.0, 9.6 - drift, 0.06, 0.0)
+    }
+    open_dark(r, mut s, cam(t0), cam(t1), 0.55)
+    s.instance(r.cyc, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.012, 0.012, 0.015), roughness: 0.16 })
+    for q in 0..3 {
+        let hit = 18.0 + 1.5 * q.to_f32()
+        let on = sm((t0 - hit + 0.02) / 0.10)
+        let a = find_pose(q, t0)
+        let b = find_pose(q, t1)
+        put(mut s, r.big, a, b, bloodshot.Material3D { albedo: srgb(20u8, 20u8, 24u8), roughness: 0.4, clearcoat: 0.7, coat_roughness: 0.1 })
+        let lift = bloodshot.Transform3D.at(v(0.0, 0.0, 0.183)).scaled(5.0, 2.5, 1.0)
+        put(mut s, r.panel, a.compose(lift), b.compose(lift), bloodshot.Material3D {
+            albedo: v(0.5, 0.5, 0.5), albedo_map: r.finds[q].clamp(), roughness: 0.4
+            emission: v(0.9, 0.9, 0.9).mul(0.03 + 0.97 * on), emissive_map: r.finds[q].clamp()
+        })
+    }
+    let pa = ball_pose(hops, t0, 0.5)
+    put(mut s, r.ball, pa, ball_pose(hops, t1, 0.5), ball_mat(r, 1.0, 0.20))
+    window(r, mut s, pa.origin, 13.0)
+    glow(r, mut s, pa.origin, 9.0)
+}
+
+/// 22.5 to 25: "Decide once."
+priv fn s_once(r: Film, mut s: bloodshot.Scene3D, t0: f32, t1: f32) {
+    let k: f32 = 1.5
+    let rad: f32 = 0.40
+    let sx = stop_x(r, 3, k, rad)
+    let hops: Vec<Hop> = [
+        hp(22.4, -8.0, 7.0, 0.0, 0.0), on_word(r, 3, 0, k, 23.0, 0.8), on_word(r, 3, 1, k, 23.5, 1.7), hp(24.0, sx, 0.0, 0.0, 1.7)
+        hp(24.25, sx, 0.0, 0.0, 0.35), hp(24.55, sx, 0.0, 0.0, 0.0), hp(25.2, sx + 1.0, 8.0, -1.0, 2.0)
+    ]
+    let cam: fn(f32) -> bloodshot.Camera3D = { t => let p = (t - 22.5) * 0.45; view(v(-0.6 + p * 0.8, 2.1, 16.6 - p), v(0.3, 1.25, 0.0), 33.0, 16.6 - p, 0.05, 0.0) }
+    open_white(r, mut s, cam(t0), cam(t1), true, 0.0)
+    words(r, mut s, 3, k, [23.0, 23.5], 99.0, t0, t1, ink())
+    put(mut s, r.ball, ball_pose(hops, t0, rad), ball_pose(hops, t1, rad), ball_mat(r, 1.0, 0.0))
+}
+
+priv const SPEED: f32 = 34.0
+priv fn zb(t: f32) -> f32 { 0.0 - SPEED * (t - 25.0) }
+priv fn road_x(z: f32) -> f32 { 4.2 * std.f32.sin(z * 0.045) }
+
+/// 25 to 28: let it rip.
+priv fn s_rip(r: Film, mut s: bloodshot.Scene3D, t0: f32, t1: f32) {
+    let cam: fn(f32) -> bloodshot.Camera3D = { t =>
+        let z = zb(t)
+        let back = lerp(9.0, 6.4, out3((t - 25.0) / 1.0)) + 5.0 * sm((t - 27.3) / 0.7)
+        let zc = z + back
+        view(v(road_x(zc) * 0.85, 2.5, zc), v(road_x(z - 5.0), 1.35, z - 5.0), 52.0, back, 0.02, 0.0 - 5.0 * std.f32.cos(z * 0.045))
+    }
+    let z0 = zb(t0)
+    open_white(r, mut s, cam(t0), cam(t1), false, 0.022)
+    let ground = bloodshot.Transform3D.at(v(0.0, -0.05, z0 - 60.0)).scaled(1200.0, 0.1, 600.0)
+    s.instance(r.blk, ground, bloodshot.Material3D { albedo: v(0.88, 0.885, 0.90), roughness: 0.35 })
+    let tint: Vec<bloodshot.V3> = [srgb(38u8, 72u8, 255u8), srgb(40u8, 214u8, 150u8), srgb(238u8, 240u8, 52u8), srgb(17u8, 17u8, 20u8), srgb(255u8, 150u8, 208u8)]
+    for i in 0..56 {
+        let f = i.to_f32()
+        let z = 0.0 - f * SPEED * 0.125 - 4.25
+        if z > z0 + 12.0 || z < z0 - 100.0 { continue }
+        let born = std.f32.max(0.002, spring((z - z0 + 100.0) / 30.0))
+        let d = (z - z0) / SPEED
+        let kick = 1.0 + 0.16 * dip(d)
+        let pose = bloodshot.Transform3D.at(v(road_x(z), 0.9, z)).pitch(std.f32.PI * 0.5).scaled(born * kick, born * kick, born * kick)
+        s.instance(r.ring, pose, bloodshot.Material3D { albedo: tint[i % 5], roughness: 0.3, clearcoat: 1.0, coat_roughness: 0.06 })
+    }
+    for i in 0..130 {
+        let z = 6.0 - i.to_f32() * 2.125
+        if z > z0 + 12.0 || z < z0 - 80.0 { continue }
+        let dash = bloodshot.Transform3D.at(v(road_x(z), 0.004, z)).scaled(0.30, 0.02, 2.6)
+        s.instance(r.blk, dash, bloodshot.Material3D { albedo: v(0.62, 0.62, 0.65), roughness: 0.4 })
+    }
+    let pose: fn(f32) -> bloodshot.Transform3D = { t =>
+        let z = zb(t)
+        let u = (t - 25.0) * 2.0
+        let w = u - std.f32.floor(u)
+        bloodshot.Transform3D.at(v(road_x(z), 0.55 + 2.4 * w * (1.0 - w), z)).scaled(0.55, 0.55, 0.55)
+    }
+    put(mut s, r.ball, pose(t0), pose(t1), ball_mat(r, 1.0, 0.0))
+}
+
+/// 28 to 33: "Look where it counts."
+priv fn s_close(r: Film, mut s: bloodshot.Scene3D, t0: f32, t1: f32) {
+    let k: f32 = 0.98
+    let rad: f32 = 0.30
+    let sx = stop_x(r, 4, k, rad)
+    let hops: Vec<Hop> = [
+        hp(27.9, -9.0, 7.0, 0.0, 0.0), on_word(r, 4, 0, k, 28.5, 0.8), on_word(r, 4, 1, k, 29.0, 1.6), on_word(r, 4, 2, k, 29.25, 0.5), on_word(r, 4, 3, k, 29.5, 0.6)
+        hp(30.0, sx, 0.0, 0.0, 1.6), hp(30.28, sx, 0.0, 0.0, 0.36), hp(30.46, sx, 0.0, 0.0, 0.09)
+    ]
+    let cam: fn(f32) -> bloodshot.Camera3D = { t => let p = 1.3 * out3((t - 28.0) / 5.0); view(v(0.3, 2.2, 18.0 - p), v(0.25, 0.85, 0.0), 33.0, 18.0 - p, 0.05, 0.0) }
+    open_white(r, mut s, cam(t0), cam(t1), true, 0.0)
+    words(r, mut s, 4, k, [28.5, 29.0, 29.25, 29.5], 99.0, t0, t1, ink())
+    put(mut s, r.ball, ball_pose(hops, t0, rad), ball_pose(hops, t1, rad), ball_mat(r, 1.0, 0.0))
+}
+
+// ---- Flat captions -----------------------------------------------------------------------------
+
+priv const INK: ui.Color = ui.Color.srgb(17u8, 17u8, 20u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(250u8, 250u8, 250u8, 1.0)
+priv const HOT: ui.Color = ui.Color.srgb(255u8, 84u8, 40u8, 1.0)
+
+priv fn caption(r: Film, mut stage: bloodshot.Stage, i: u64, y: f32, t: f32, from: f32, to: f32, col: ui.Color) {
+    if t < from || t >= to { return }
+    let fade = c01((to - t) / 0.12)
+    r.caps[i].draw_with(mut stage, bloodshot.DisplaySpot { x: 480.0, y, align: 0.5, ink: col, alpha: fade }) { g, _ =>
+        let u = t - from - std.f32.min(0.018, 0.22 / r.caps[i].len().to_f32()) * g.to_f32()
+        bloodshot.GlyphPose { dy: (1.0 - spring(u)) * 16.0, alpha: c01(u / 0.08) }
+    }
+}
+
+priv fn counter(r: Film, mut stage: bloodshot.Stage, t: f32) {
+    let u = sm((t - 15.0) / 1.35)
+    let left = (4218.0 + (3.0 - 4218.0) * u + 0.5).to_u64()
+    let cells: Vec<u64> = []
+    let n = left
+    let count: u64 = 0
+    loop {
+        if count == 3 { cells.push(10) }
+        cells.push(n % 10)
+        n = n / 10
+        count += 1
+        if n == 0 { break }
+    }
+    let land3 = t - 16.35
+    let big = 1.0 + 0.35 * dip(land3)
+    let col = bloodshot.mix_color(PAPER, HOT, sm(land3 / 0.12))
+    let total: f32 = 0.0
+    for c in cells { total += if c == 10 { 28.0 } else { 62.0 } }
+    let x = 480.0 + total * 0.5
+    let enter = spring(t - 13.05)
+    for c in cells {
+        let w: f32 = if c == 10 { 28.0 } else { 62.0 }
+        x -= w
+        r.digits.draw_glyph(mut stage, c, bloodshot.DisplaySpot { x: x + w * 0.5, y: 128.0 + (1.0 - enter) * 30.0, ink: col, alpha: c01((t - 13.05) / 0.1) }, bloodshot.GlyphPose { sx: big, sy: big })
+    }
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(r: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let e = t + stage.shutter_s
+            let dark = t >= 10.0 && t < 22.5
+            if t < 3.75 { s_open(r, mut stage.scene3d, t, e) }
+            else if t < 10.0 { s_grind(r, mut stage.scene3d, t, e) }
+            else if t < 13.0 { s_tired(r, mut stage.scene3d, t, e) }
+            else if t < 18.0 { s_field(r, mut stage.scene3d, t, e) }
+            else if t < 22.5 { s_three(r, mut stage.scene3d, t, e) }
+            else if t < 25.0 { s_once(r, mut stage.scene3d, t, e) }
+            else if t < 28.0 { s_rip(r, mut stage.scene3d, t, e) }
+            else { s_close(r, mut stage.scene3d, t, e) }
+            stage.set_cinema_grade(if dark {
+                bloodshot.gpu.CinemaGrade { log_contrast: 1.08, bloom_threshold: 1.2, bloom_intensity: 0.10, star_intensity: 0.0, bloom_radius_px: 30.0, vignette: 0.18, grain: 0.012 }
+            } else {
+                bloodshot.gpu.CinemaGrade { log_contrast: 1.75, subtractive_sat: 0.35, vignette: 0.05 }
+            })
+            caption(r, mut stage, 0, 494.0, t, 4.0, 6.0, INK)
+            caption(r, mut stage, 1, 494.0, t, 6.0, 8.0, INK)
+            caption(r, mut stage, 2, 494.0, t, 8.0, 9.75, INK)
+            if t >= 13.05 && t < 18.0 { counter(r, mut stage, t) }
+            caption(r, mut stage, 3, 164.0, t, 13.2, 15.0, PAPER)
+            caption(r, mut stage, 4, 164.0, t, 15.05, 16.35, PAPER)
+            caption(r, mut stage, 5, 164.0, t, 16.4, 18.0, PAPER)
+            caption(r, mut stage, 6, 490.0, t, 25.5, 28.0, INK)
+            caption(r, mut stage, 7, 500.0, t, 31.0, 34.0, INK)
+        }
+    }
+}
+
+// ---- Build -------------------------------------------------------------------------------------
+
+priv fn load(path: str) -> Vec<u8> needs { std.sys.Fs } fails { bloodshot.Error } {
+    try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot read $path")
+    }
+}
+priv fn picture(mut g: bloodshot.Geometry3D, path: str, w: u32, h: u32) -> bloodshot.Map3D needs { std.sys.Fs } fails { bloodshot.Error } {
+    let bytes = load(path)?
+    g.image(w, h, bytes.view_of())?
+}
+
+priv struct Reader { data: Vec<u8>, at: u64 }
+priv fn Reader.f(mut q: Reader) -> f32 {
+    let i = q.at
+    q.at = i + 4
+    std.f32.from_bits(q.data[i].to_u32() | (q.data[i + 1].to_u32() << 8) | (q.data[i + 2].to_u32() << 16) | (q.data[i + 3].to_u32() << 24))
+}
+priv fn Reader.n(mut q: Reader) -> u64 { q.f().to_u64() }
+
+priv fn build_scene(wav: str) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let q = Reader { data: load("$DIR/glyphs.bin")?, at: 0 }
+    let glyphs: Vec<bloodshot.MeshId> = []
+    for _ in 0..q.n() {
+        let mesh = bloodshot.Mesh3D {}
+        for _ in 0..q.n() {
+            let rings: Vec<Vec<bloodshot.Point2>> = []
+            let outer: Vec<bloodshot.Point2> = []
+            for ri in 0..q.n() {
+                let pts: Vec<bloodshot.Point2> = []
+                for _ in 0..q.n() {
+                    let x = q.f()
+                    let y = q.f()
+                    pts.push(bloodshot.pt2(x, y))
+                }
+                if ri == 0 { outer = move pts } else { rings.push(move pts) }
+            }
+            let part = bloodshot.Mesh3D.extrude_polygon(outer.view_of(), rings.view_of(), bloodshot.ExtrudeOptions { depth: 0.34, bevel: 0.022, bevel_segments: 3u32 })
+            mesh.push_mesh(part, bloodshot.Transform3D {})
+        }
+        glyphs.push(g.add(move mesh))
+    }
+    let phrases: Vec<Phrase> = []
+    for _ in 0..q.n() {
+        let w = q.f()
+        let list: Vec<Word> = []
+        for _ in 0..q.n() {
+            let x0 = q.f()
+            let x1 = q.f()
+            let lx = q.f()
+            let ly = q.f()
+            let gl: Vec<u64> = []
+            let gx: Vec<f32> = []
+            for _ in 0..q.n() {
+                gl.push(q.n())
+                gx.push(q.f())
+            }
+            list.push(Word { x0, x1, lx, ly, gl: move gl, gx: move gx })
+        }
+        phrases.push(Phrase { w, words: move list })
+    }
+    let cards: Vec<bloodshot.Map3D> = []
+    for i in 0..12 { cards.push(picture(mut g, "$DIR/card$i.rgba", 828u32, 540u32)?) }
+    let finds: Vec<bloodshot.Map3D> = []
+    for i in 0..3 { finds.push(picture(mut g, "$DIR/find$i.rgba", 1240u32, 620u32)?) }
+    if !bloodshot.register_font_file("$DIR/funnel-bold.ttf", SLOT) {
+        fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot register the headline font")
+    }
+    let caps: Vec<bloodshot.DisplayLine> = []
+    let lines: Vec<(str, f32)> = [("1 agent", 30.0), ("4 agents", 30.0), ("9 agents", 30.0), ("lines changed", 26.0), ("minus everything you expected", 26.0), ("surprises", 26.0), ("Then let it rip.", 44.0), ("concept film. name coming soon.", 15.0)]
+    for l in lines { caps.push(bloodshot.DisplayLine.shape(l.0, bloodshot.DisplayFace { slot: SLOT, size_pt: l.1 })?) }
+    let film = Film {
+        glyphs: move glyphs, phrases: move phrases, cards: move cards, finds: move finds
+        ball: g.add(bloodshot.Mesh3D.sphere(1.0, 3))
+        slab: g.add(bloodshot.Mesh3D.slab_segs(v(2.46, 1.66, 0.26), 0.12, 4))
+        big: g.add(bloodshot.Mesh3D.slab_segs(v(5.2, 2.7, 0.36), 0.12, 4))
+        blk: g.add(bloodshot.Mesh3D.slab_segs(v(0.42, 1.0, 0.42), 0.03, 1))
+        ring: g.add(bloodshot.mesh_torus(2.7, 0.17, 72, 18))
+        cyc: g.add(bloodshot.Mesh3D.cyclorama(160.0, 40.0, -30.0, 18.0, 60.0))
+        white: g.image(1u32, 1u32, [255u8, 255u8, 255u8, 255u8])?
+        panel: g.add(bloodshot.Mesh3D.panel())
+        digits: bloodshot.DisplayLine.shape("0123456789,", bloodshot.DisplayFace { slot: SLOT, size_pt: 104.0 })?
+        caps: move caps
+    }
+    let seq = bloodshot.Seq.new()
+    let marks: Vec<(str, u64)> = [("Attention", 0), ("Grind", 3750), ("Tired", 10000), ("Field", 13000), ("Three", 18000), ("Once", 22500), ("Rip", 25000), ("Close", 28000)]
+    let cuts: Vec<u64> = []
+    for m in marks {
+        seq.seek(bloodshot.ms(m.1))
+        let _ = seq.beat(m.0)
+        if m.1 > 0 { cuts.push(bloodshot.ms(m.1)) }
+    }
+    seq.seek(bloodshot.ms(33000))
+    let clips: Vec<bloodshot.AudioClip> = if wav.len() > 0 { [bloodshot.AudioClip.single(wav)] } else { [] }
+    bloodshot.Scene<Film> {
+        title: "Attention", duration_ns: bloodshot.ms(33000), tl: seq.compile_timeline()?, rig: move film, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), audio: move clips, cuts: move cuts
+        fonts: [bloodshot.FontSpec { slot: SLOT, spec: "$DIR/funnel-bold.ttf" }]
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        bloodshot.run_scene_cli(build_scene(if opts.uses_audio() { "$DIR/sound.wav" } else { "" })?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Attention: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

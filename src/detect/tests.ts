@@ -86,7 +86,7 @@ export const testsRemoved: Check = c => {
 
 const SKIP: Partial<Record<string, RegExp>> = {
   js: /(?:^|[^\w.])(?:(?:it|test|describe|suite|context)(?:\.\w+)*\.(?:skip|todo|fixme|only)|x(?:it|test|describe)|f(?:it|describe))\s*\(\s*['"`]/,
-  py: /^\s*@(?:pytest\.mark\.(?:skip|xfail)|unittest\.skip)\b(?!if)|^\s*pytest\.skip\(|^\s*self\.skipTest\(/,
+  py: /^\s*@(?:pytest\.mark\.(?:skip|xfail)|unittest\.skip)\b(?!if|\(\s*(?!reason|strict|raises|["')]))|^\s*pytest\.skip\(|^\s*self\.skipTest\(/,
   go: /^\s*t\.(?:Skip|Skipf|SkipNow)\(/,
 }
 export const testsSkipped: Check = c => {

@@ -143,6 +143,7 @@ test('noise seen in real repositories', () => {
   is([], two, { 'packages/a/package.json': '{\n "name": "a",\n "dependencies": {\n  "x": "1",\n  "ms": "1"\n }\n}\n', 'packages/a/i.ts': "import ms from 'ms'\n" }, 'show how long it took')
   // A test whose subject was removed.
   is([], { 'src/f.ts': 'export function oldThing() { return 1 }\nexport const other = 2\n', 'src/f.test.ts': "test('a', () => {\n  expect(oldThing()).toBe(1)\n})\ntest('b', () => {\n  expect(other).toBe(2)\n})\n" }, { 'src/f.ts': 'export const other = 2\n', 'src/f.test.ts': "test('b', () => {\n  expect(other).toBe(2)\n})\n" }, 'tidy up')
+  is([], { 'test_a.py': 'def test_a():\n    assert f(1) == 2\n' }, { 'test_a.py': '@pytest.mark.xfail(sys.platform == "win32", reason="x")\ndef test_a():\n    assert f(1) == 2\n' })
   // A revert, a fallback value, and a key made of words.
   is([], ADD, { 'src/add.test.ts': T.replace(second, '') }, 'revert the last commit')
   is([], { 'a.ts': 'x\n' }, { 'a.ts': 'x\nconst team = await getTeam(id).catch(() => null)\n' })

@@ -60,7 +60,7 @@ export const lintSilenced: Check = c => {
 }
 
 // Failing here is normal, so ignoring it is too.
-const HARMLESS = /\b(cancel|unlink|rmSync|rm\(|rmdir|close|kill|localStorage|sessionStorage|JSON\.parse|abort|disconnect|destroy|revoke|clipboard|vibrate|focus|scroll|play\(|existsSync|statSync|stat\(|access|readlink|releasePointerCapture|decodeURI|new URL|import\(|require\(|ImportError|ModuleNotFoundError|FileNotFoundError|KeyboardInterrupt|ProcessLookupError|CancelledError|StopIteration|QueueEmpty)/
+const HARMLESS = /\b(cancel|remove\??\.?\(|unlink|rmSync|rm\(|rmdir|close|kill|localStorage|sessionStorage|JSON\.parse|abort|disconnect|destroy|revoke|clipboard|vibrate|focus|scroll|play\(|existsSync|statSync|stat\(|access|readlink|releasePointerCapture|decodeURI|new URL|import\(|require\(|ImportError|ModuleNotFoundError|FileNotFoundError|KeyboardInterrupt|ProcessLookupError|CancelledError|StopIteration|QueueEmpty)/
 
 export const errorsSwallowed: Check = c => {
   if (c.brief.asks(/\b(ignor|swallow|suppress|silenc)\w*/, /\berrors?\b|\bexceptions?\b|\bfail/)) return []

@@ -42,7 +42,7 @@ Codex needs your permission once. Open Codex in the project and approve the hook
 
 Tick the box under something that sticks out and it becomes a rule. A rule is a check that runs in code, not a line in a prompt that an agent may forget. Stickout first tries the rule on the change that caused it, and only keeps it if it catches it.
 
-Rules are saved in `.stickout/rules.json`. Commit that file, then add this to your pipeline to hold every change to them:
+Rules are saved in `.stickout/rules.json`. Commit that file, then run the check in your pipeline to hold every change to them. Until Stickout is on npm, the job has to build it first, the same way as above:
 
 ```yaml
 - uses: actions/checkout@v4

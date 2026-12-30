@@ -247,7 +247,7 @@ export const areas: Check = c => {
 
 export const filesDeleted: Check = c => {
   const gone = c.files.filter(f => f.status === 'deleted' && isSource(f.path) && f.removed > 9)
-  if (!gone.length || c.brief.asks(REMOVE, gone.map(f => base(f.path).replace(/\.\w+$/, ''))) || c.brief.asks(/\b(remov|delet|clean|prun|replac|rewrit|consolidat|migrat|drop|strip|merg|unused|dead)\w*/, /\b(file|code|old|legacy|unused|dead|module|component|folder|director|page|feature)\w*/)) return []
+  if (!gone.length || c.brief.asks(/\b(revert|roll(ing)? ?back|undo)\b/) || c.brief.asks(REMOVE, gone.map(f => base(f.path).replace(/\.\w+$/, ''))) || c.brief.asks(/\b(remov|delet|clean|prun|replac|rewrit|consolidat|migrat|drop|strip|merg|unused|dead)\w*/, /\b(file|code|old|legacy|unused|dead|module|component|folder|director|page|feature)\w*/)) return []
   const added = new Set([...spots(c.files, '+')].map(s => s.line.text.trim()).filter(t => t.length > 8))
   const real = gone.filter(f => {
     const ls = [...spots([f], '-')].map(s => s.line.text.trim()).filter(t => t.length > 8)

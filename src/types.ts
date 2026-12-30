@@ -1,4 +1,4 @@
-export type Line = { t: '+' | '-' | ' '; text: string; old?: number; new?: number }
+export type Line = { t: '+' | '-' | ' '; text: string; old?: number; new?: number; hit?: boolean }
 export type Hunk = { oldStart: number; newStart: number; lines: Line[] }
 export type FileDiff = {
   path: string
@@ -19,7 +19,7 @@ export type Session = {
   start: number
   end: number
   prompts: { text: string; at: number }[]
-  commands: { cmd: string; at: number }[]
+  commands: { cmd: string; at: number; failed?: boolean }[]
   edited: string[]
   questions: Question[]
   agentMs: number

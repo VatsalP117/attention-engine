@@ -60,6 +60,7 @@ export function readClaude(file: string): Session | null {
   const s = blank('claude', file)
   const clock = new Clock()
   const asked = new Map<string, { at: number; input: Json }>()
+  const ran = new Map<string, Session['commands'][number]>()
   const read = (path: string, main: boolean) => {
     for (const d of rows(path, l => l.includes('"type":"user"') || l.includes('"type":"assistant"'))) {
       if (d.type !== 'user' && d.type !== 'assistant') continue
@@ -73,6 +74,8 @@ export function readClaude(file: string): Session | null {
       if (d.type === 'user') {
         const results = Array.isArray(content) ? content.filter((c: Json) => c?.type === 'tool_result') : []
         for (const r of results) {
+          const c = ran.get(r.tool_use_id)
+          if (c && r.is_error) c.failed = true
           const q = asked.get(r.tool_use_id)
           if (!q) continue
           const ms = at - q.at
@@ -87,7 +90,10 @@ export function readClaude(file: string): Session | null {
         if (main) clock.work(at)
         for (const c of Array.isArray(content) ? content : []) {
           if (c?.type !== 'tool_use') continue
-          if (c.name === 'Bash' && c.input?.command) s.commands.push({ cmd: c.input.command, at })
+          if (c.name === 'Bash' && c.input?.command) {
+            const command = { cmd: String(c.input.command), at }
+            s.commands.push(command); ran.set(c.id, command)
+          }
           else if (c.input?.file_path && /^(Edit|Write|MultiEdit)$/.test(c.name)) s.edited.push(c.input.file_path)
           else if (c.name === 'AskUserQuestion') asked.set(c.id, { at, input: c.input })
         }
@@ -102,27 +108,51 @@ export function readClaude(file: string): Session | null {
   return s.id && s.prompts.length ? s : null
 }
 
+/** What one Codex tool call ran and edited. Newer versions wrap both in a short script. */
+function codexCall(p: Json): { commands: string[]; edited: string[] } {
+  const raw = String(p.arguments ?? p.input ?? '')
+  const commands: string[] = []
+  if (p.type === 'function_call') {
+    try {
+      const input = JSON.parse(raw), c = input.cmd ?? input.command
+      if (c) commands.push(Array.isArray(c) ? String(c.at(-1)) : String(c))
+    } catch { /* free-form tool */ }
+  } else if (p.name !== 'apply_patch') {
+    for (const m of raw.matchAll(/exec_command\(\s*\{[^]*?\bcmd["']?\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+      try { commands.push(JSON.parse(m[1]!)) } catch { /* not a plain string */ }
+    }
+  }
+  const edited = [...raw.replaceAll('\\n', '\n').matchAll(/^.*?\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)].map(m => m[1]!.trim())
+  return { commands, edited }
+}
+
 export function readCodex(file: string): Session | null {
   const s = blank('codex', file)
   const clock = new Clock()
+  const ran = new Map<string, Session['commands'][number][]>()
+  const prompt = (raw: string, at: number) => {
+    const text = ownWords(raw), last = s.prompts.at(-1)
+    // Some versions write each prompt twice, once in the old shape and once in the new one.
+    if (!text || (last && last.text === text && at - last.at < 5000)) return
+    s.prompts.push({ text, at }); clock.prompt(at)
+  }
   for (const d of rows(file, () => true)) {
     const at = Date.parse(d.timestamp), p: Json = d.payload ?? {}
     if (!at) continue
     s.start ||= at; s.end = Math.max(s.end, at)
     if (d.type === 'session_meta') { s.id ||= p.id ?? p.session_id ?? ''; s.cwd ||= p.cwd ?? '' }
-    else if (d.type === 'event_msg' && p.type === 'user_message') {
-      const text = ownWords(String(p.message ?? ''))
-      if (text) { s.prompts.push({ text, at }); clock.prompt(at) }
-    } else if (d.type === 'response_item') {
+    else if (d.type === 'event_msg' && p.type === 'user_message') prompt(String(p.message ?? ''), at)
+    else if (d.type === 'event_msg' && p.type === 'item_completed' && p.item?.type === 'UserMessage') prompt(textOf(p.item.content), at)
+    else if (d.type === 'response_item') {
       if (p.type !== 'message' || p.role === 'assistant') clock.work(at)
-      let input: Json = {}
-      try { input = JSON.parse(p.arguments ?? '{}') } catch { /* free-form tool */ }
-      if (p.type === 'function_call' && (input.cmd || input.command)) {
-        const c = input.cmd ?? input.command
-        s.commands.push({ cmd: Array.isArray(c) ? String(c.at(-1)) : String(c), at })
+      if (p.type === 'function_call' || p.type === 'custom_tool_call') {
+        const call = codexCall(p), commands = call.commands.map(cmd => ({ cmd, at }))
+        s.commands.push(...commands); s.edited.push(...call.edited)
+        ran.set(p.call_id, commands)
+      } else if (/_output$/.test(p.type ?? '')) {
+        const text = typeof p.output === 'string' ? p.output : JSON.stringify(p.output ?? '')
+        if (/exited with code [1-9]|exit code:? [1-9]|blocked by .{0,30}hook/i.test(text.slice(0, 600))) for (const c of ran.get(p.call_id) ?? []) c.failed = true
       }
-      const patch = p.type === 'custom_tool_call' && p.name === 'apply_patch' ? String(p.input) : ''
-      for (const m of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) s.edited.push(m[1]!)
     }
   }
   clock.stop()

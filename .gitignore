@@ -2,3 +2,5 @@
 __pycache__/
 # 105 MB master, over GitHub's 100 MB file limit. Kept on disk only.
 film/launch-film.mp4
+node_modules/
+dist/

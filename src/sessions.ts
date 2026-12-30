@@ -1,0 +1,178 @@
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, relative, isAbsolute } from 'node:path'
+import * as zlib from 'node:zlib'
+import type { Question, Session } from './types.ts'
+
+const CLAUDE = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects')
+const CODEX = () => ['sessions', 'archived_sessions'].map(d => join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), d))
+
+/** Codex compresses old sessions. Older Node versions cannot open those, so they are skipped. */
+function readText(file: string): string {
+  if (!file.endsWith('.zst')) return readFileSync(file, 'utf8')
+  const open = (zlib as { zstdDecompressSync?: (b: Buffer) => Buffer }).zstdDecompressSync
+  return open ? open(readFileSync(file)).toString('utf8') : ''
+}
+
+type Json = Record<string, any>
+
+function* rows(file: string, keep: (line: string) => boolean): Generator<Json> {
+  let text: string
+  try { text = readText(file) } catch { return }
+  for (const line of text.split('\n')) {
+    if (!line || !keep(line)) continue
+    try { yield JSON.parse(line) } catch { /* a line still being written */ }
+  }
+}
+
+/** The person's own words, without anything a harness wrapped around them. */
+export function ownWords(text: string): string {
+  if (/^\s*<(command-name|local-command|task-notification|bash-)/.test(text)) return ''
+  if (/^\s*(Caveat: The messages below|\[Request interrupted|This session is being continued)/.test(text)) return ''
+  return text
+    .replace(/<(system-reminder|system_instruction|environment_context|user_instructions|command-message|command-args|ide_\w+)\b[\s\S]*?<\/\1>/g, '')
+    .replace(/<pasted_content[^>]*>|<\/pasted_content[^>]*>/g, '')
+    .trim()
+}
+
+const textOf = (content: unknown): string =>
+  typeof content === 'string' ? content
+    : Array.isArray(content) ? content.filter(c => c?.type === 'text' || c?.type === 'input_text').map(c => c.text).join('\n') : ''
+
+const blank = (tool: Session['tool'], file: string): Session =>
+  ({ id: '', tool, file, cwd: '', start: 0, end: 0, prompts: [], commands: [], edited: [], questions: [], agentMs: 0 })
+
+/** Adds up the time between each prompt and the last thing the agent did before the next one. */
+class Clock {
+  ms = 0; private from = 0; private last = 0
+  prompt(at: number) { this.stop(); this.from = this.last = at }
+  work(at: number) { if (this.from) this.last = Math.max(this.last, at) }
+  wait(ms: number) { this.ms -= ms }
+  stop() { this.ms += this.last - this.from; this.from = this.last = 0 }
+}
+
+export function answersOf(input: Json, response: unknown): { question: string; answer: string }[] {
+  const answers: Json = (response as Json)?.answers ?? input?.answers ?? {}
+  return Object.entries(answers).map(([question, answer]) => ({ question, answer: Array.isArray(answer) ? answer.join(', ') : String(answer) }))
+}
+
+export function readClaude(file: string): Session | null {
+  const s = blank('claude', file)
+  const clock = new Clock()
+  const asked = new Map<string, { at: number; input: Json }>()
+  const read = (path: string, main: boolean) => {
+    for (const d of rows(path, l => l.includes('"type":"user"') || l.includes('"type":"assistant"'))) {
+      if (d.type !== 'user' && d.type !== 'assistant') continue
+      const at = Date.parse(d.timestamp)
+      if (!at) continue
+      if (main) {
+        s.id ||= d.sessionId; s.cwd ||= d.cwd ?? ''
+        s.start ||= at; s.end = Math.max(s.end, at)
+      }
+      const content = d.message?.content
+      if (d.type === 'user') {
+        const results = Array.isArray(content) ? content.filter((c: Json) => c?.type === 'tool_result') : []
+        for (const r of results) {
+          const q = asked.get(r.tool_use_id)
+          if (!q) continue
+          const ms = at - q.at
+          clock.wait(ms)
+          for (const a of answersOf(q.input, d.toolUseResult)) s.questions.push({ ...a, ms, at } satisfies Question)
+        }
+        if (results.length) { if (main) clock.work(at); continue }
+        if (!main || d.isMeta || d.isSidechain || d.isCompactSummary) continue
+        const text = ownWords(textOf(content))
+        if (text) { s.prompts.push({ text, at }); clock.prompt(at) }
+      } else {
+        if (main) clock.work(at)
+        for (const c of Array.isArray(content) ? content : []) {
+          if (c?.type !== 'tool_use') continue
+          if (c.name === 'Bash' && c.input?.command) s.commands.push({ cmd: c.input.command, at })
+          else if (c.input?.file_path && /^(Edit|Write|MultiEdit)$/.test(c.name)) s.edited.push(c.input.file_path)
+          else if (c.name === 'AskUserQuestion') asked.set(c.id, { at, input: c.input })
+        }
+      }
+    }
+  }
+  read(file, true)
+  const helpers = join(file.replace(/\.jsonl$/, ''), 'subagents')
+  if (existsSync(helpers)) for (const f of readdirSync(helpers)) if (f.endsWith('.jsonl')) read(join(helpers, f), false)
+  clock.stop()
+  s.agentMs = Math.max(0, clock.ms)
+  return s.id && s.prompts.length ? s : null
+}
+
+export function readCodex(file: string): Session | null {
+  const s = blank('codex', file)
+  const clock = new Clock()
+  for (const d of rows(file, () => true)) {
+    const at = Date.parse(d.timestamp), p: Json = d.payload ?? {}
+    if (!at) continue
+    s.start ||= at; s.end = Math.max(s.end, at)
+    if (d.type === 'session_meta') { s.id ||= p.id ?? p.session_id ?? ''; s.cwd ||= p.cwd ?? '' }
+    else if (d.type === 'event_msg' && p.type === 'user_message') {
+      const text = ownWords(String(p.message ?? ''))
+      if (text) { s.prompts.push({ text, at }); clock.prompt(at) }
+    } else if (d.type === 'response_item') {
+      if (p.type !== 'message' || p.role === 'assistant') clock.work(at)
+      let input: Json = {}
+      try { input = JSON.parse(p.arguments ?? '{}') } catch { /* free-form tool */ }
+      if (p.type === 'function_call' && (input.cmd || input.command)) {
+        const c = input.cmd ?? input.command
+        s.commands.push({ cmd: Array.isArray(c) ? String(c.at(-1)) : String(c), at })
+      }
+      const patch = p.type === 'custom_tool_call' && p.name === 'apply_patch' ? String(p.input) : ''
+      for (const m of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) s.edited.push(m[1]!)
+    }
+  }
+  clock.stop()
+  s.agentMs = Math.max(0, clock.ms)
+  return s.id && s.prompts.length ? s : null
+}
+
+type Found = { file: string; tool: Session['tool']; at: number }
+
+function claudeFiles(root?: string): Found[] {
+  const base = CLAUDE()
+  if (!existsSync(base)) return []
+  const slug = root?.replace(/[^a-zA-Z0-9]/g, '-')
+  return readdirSync(base).filter(d => !slug || d === slug || d.startsWith(slug + '-')).flatMap(d => {
+    try {
+      return readdirSync(join(base, d)).filter(f => f.endsWith('.jsonl')).map(f => {
+        const file = join(base, d, f)
+        return { file, tool: 'claude' as const, at: statSync(file).mtimeMs }
+      })
+    } catch { return [] }
+  })
+}
+
+const firstBytes = (file: string) => {
+  if (file.endsWith('.zst')) return readText(file).slice(0, 16384)
+  const fd = openSync(file, 'r'), buf = Buffer.alloc(16384)
+  try { return buf.toString('utf8', 0, readSync(fd, buf, 0, buf.length, 0)) } finally { closeSync(fd) }
+}
+
+function codexFiles(root?: string): Found[] {
+  return CODEX().filter(existsSync).flatMap(base =>
+    (readdirSync(base, { recursive: true }) as string[]).filter(f => /\.jsonl(\.zst)?$/.test(f)).flatMap(f => {
+      const file = join(base, f)
+      try {
+        if (root && !firstBytes(file).includes(`"cwd":${JSON.stringify(root).slice(0, -1)}`)) return []
+        return [{ file, tool: 'codex' as const, at: statSync(file).mtimeMs }]
+      } catch { return [] }
+    }))
+}
+
+export const inside = (root: string, path: string) => {
+  const r = relative(root, path)
+  return !r.startsWith('..') && !isAbsolute(r)
+}
+
+/** Newest first. With a root, only sessions that ran in that repository. */
+export function* sessions(root?: string): Generator<Session> {
+  const found = [...claudeFiles(root), ...codexFiles(root)].sort((a, b) => b.at - a.at)
+  for (const f of found) {
+    const s = f.tool === 'claude' ? readClaude(f.file) : readCodex(f.file)
+    if (s && (!root || inside(root, s.cwd))) yield s
+  }
+}

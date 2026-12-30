@@ -1,0 +1,111 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { Brief } from './brief.ts'
+import { parseDiff } from './diff.ts'
+import { commitBefore, EMPTY_TREE, fallbackBase, fileAt, git, rawDiff, snapshot, tryGit } from './git.ts'
+import { sessions } from './sessions.ts'
+import type { FileDiff, Session } from './types.ts'
+
+/** Everything a check may look at. */
+export type Change = {
+  root: string
+  base: string
+  now: string
+  files: FileDiff[]
+  brief: Brief
+  session?: Session
+  before(path: string): string
+  after(path: string): string
+  /** Paths in the repository before and after. */
+  had: Set<string>
+  has: Set<string>
+}
+
+const list = (root: string, tree: string) => new Set((tryGit(root, ['ls-tree', '-r', '--name-only', '-z', tree]) ?? '').split('\0').filter(Boolean))
+
+/** Notes a prompt points at count as part of what was asked. */
+function notes(root: string, base: string, prompts: string[]): string[] {
+  const seen = new Set<string>()
+  for (const p of prompts) for (const m of p.matchAll(/(?:^|[\s"'`(@])((?:[\w.-]+\/)*[\w.-]+\.(?:md|txt|mdx))\b/g)) seen.add(m[1]!.replace(/^\.\//, ''))
+  return [...seen].slice(0, 8).map(p => fileAt(root, base, p) ?? '').filter(t => t && t.length < 100_000)
+}
+
+export function makeChange(root: string, base: string, now: string, session?: Session, extra: string[] = []): Change {
+  const files = parseDiff(rawDiff(root, base, now))
+  const old = new Map<string, string>(), cur = new Map<string, string>()
+  const read = (cache: Map<string, string>, tree: string) => (path: string) => {
+    if (!cache.has(path)) cache.set(path, fileAt(root, tree, path) ?? '')
+    return cache.get(path)!
+  }
+  const said = [...(session?.prompts.map(p => p.text) ?? []), ...(session?.questions.map(q => `${q.question} ${q.answer}`) ?? []), ...extra]
+  return {
+    root, base, now, files, session,
+    brief: new Brief([...said, ...notes(root, base, said)]),
+    before: read(old, base), after: read(cur, now),
+    had: list(root, base), has: list(root, now),
+  }
+}
+
+/** Many files from one tree in a single git call. */
+export function readMany(root: string, tree: string, paths: string[], limit = 24_000_000): Map<string, string> {
+  const out = new Map<string, string>()
+  if (!paths.length) return out
+  let buf: Buffer
+  try {
+    buf = execFileSync('git', ['cat-file', '--batch'], { cwd: root, input: paths.map(p => `${tree}:${p}`).join('\n') + '\n', maxBuffer: 1 << 29, stdio: ['pipe', 'pipe', 'ignore'] })
+  } catch { return out }
+  let at = 0, total = 0
+  for (const p of paths) {
+    const nl = buf.indexOf(10, at)
+    if (nl < 0) break
+    const size = Number(/ blob (\d+)$/.exec(buf.toString('utf8', at, nl))?.[1] ?? NaN)
+    at = nl + 1
+    if (Number.isNaN(size)) continue
+    if (size < 400_000 && (total += size) < limit) out.set(p, buf.toString('utf8', at, at + size))
+    at += size + 1
+  }
+  return out
+}
+
+/** Worktree state, kept inside .git so nothing shows up in the repository. */
+export const stateDir = (root: string) => resolve(root, git(root, ['rev-parse', '--git-path', 'stickout']).trim())
+
+export type Picked = { change: Change; since: string }
+
+const ago = (ms: number) => {
+  const m = Math.round((Date.now() - ms) / 60000)
+  return m < 2 ? 'just now' : m < 60 ? `${m} minutes ago` : m < 48 * 60 ? `${Math.round(m / 60)} hour${Math.round(m / 60) === 1 ? '' : 's'} ago` : `${Math.round(m / 1440)} days ago`
+}
+
+/** The change worth looking at: the latest agent session that left a mark here, or the work in progress. */
+export function pickChange(root: string, ref?: string, recorded?: (id: string) => string | undefined): Picked {
+  const now = snapshot(root)
+  if (ref) {
+    const base = tryGit(root, ['merge-base', ref, 'HEAD'])?.trim() || git(root, ['rev-parse', '--verify', `${ref}^{tree}`]).trim()
+    const session = newest(root, base)
+    return { change: makeChange(root, base, now, session), since: `since ${ref}` }
+  }
+  let tried = 0
+  for (const s of sessions(root)) {
+    if (++tried > 6) break
+    const base = recorded?.(s.id) ?? commitBefore(root, s.start) ?? EMPTY_TREE
+    if (tryGit(root, ['diff', '--quiet', base, now]) !== null) continue
+    if (!s.edited.length && !s.commands.length) continue
+    return { change: makeChange(root, base, now, s), since: `since you asked ${s.tool === 'claude' ? 'Claude' : 'Codex'}, ${ago(s.start)}` }
+  }
+  const base = fallbackBase(root)
+  return { change: makeChange(root, base, now), since: base === EMPTY_TREE ? 'in this repository' : `since ${git(root, ['log', '-1', '--format=%h', base]).trim()}` }
+}
+
+/** The session behind a change someone named by hand, if it began after that point. */
+function newest(root: string, base: string): Session | undefined {
+  const at = Number(tryGit(root, ['log', '-1', '--format=%ct', base])) * 1000 || 0
+  for (const s of sessions(root)) return s.start > at ? s : undefined
+  return undefined
+}
+
+export const onDisk = (root: string, path: string) => existsSync(join(root, path))
+export const diskText = (root: string, path: string): string | null => {
+  try { return statSync(join(root, path)).isFile() ? readFileSync(join(root, path), 'utf8') : null } catch { return null }
+}

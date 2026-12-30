@@ -18,7 +18,7 @@ export const dataLoss: Check = c => {
     for (const d of doors) {
       const s = added.get(d.line!)
       if (!s || covered(d, c.brief) || fresh.has(d.subject.split('.')[0]!.toLowerCase())) continue
-      const col = d.subject.includes('.')
+      const col = d.act.startsWith('drop the column')
       out.push(finding({
         kind: d.kind, subject: d.subject, weight: d.weight, door: true, spots: [s],
         title: col ? `It drops the column ${d.subject}` : `It wants to ${d.act}`,

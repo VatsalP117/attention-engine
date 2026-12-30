@@ -14,7 +14,7 @@ function added(files: FileDiff[], keep: (f: FileDiff) => boolean, re: RegExp): S
 }
 
 export const typesSilenced: Check = c => {
-  if (c.brief.asks(/\b(ignor|suppress|disabl|loosen|turn(ed|ing)? off)\w*/, /\btypes?\b|\btypescript\b|\bmypy\b|\bstrict\b/)) return []
+  if (c.brief.asks(/\b(ignor|suppress|disabl|loosen|turn(ed|ing)? off)\w*/, /\btypes?\b|\btypescript\b|\bmypy\b|\bstrict\b/) || c.brief.mentions(/ts-ignore|ts-expect-error|type: ignore/)) return []
   const out: Finding[] = []
   const config = [...spots(c.files, '+', f => /(^|\/)(tsconfig[^/]*\.json|mypy\.ini|pyrightconfig\.json|pyproject\.toml|setup\.cfg)$/.test(f.path) && f.status !== 'added')]
     .filter(s => /"(strict\w*|noImplicit\w+|noUnchecked\w+|alwaysStrict)"\s*:\s*false|ignore_errors\s*=\s*true|"typeCheckingMode"\s*:\s*"(off|basic)"/i.test(s.line.text))
@@ -27,10 +27,11 @@ export const typesSilenced: Check = c => {
   }))
   const src = (f: FileDiff) => isSource(f.path)
   const loud = added(c.files, src, /(^|\s|\{)(\/\/|\/\*)\s*@ts-(ignore|nocheck|expect-error)\b|#\s*(type:\s*ignore|pyright:\s*ignore|mypy:\s*ignore-errors)/)
+    .filter(s => !/@ts-\w+[\s:-]+\S+(\s+\S+){2,}|=\s*None\s*#/.test(s.line.text)) // says why, or stands in for a missing import
   const cast = added(c.files, f => src(f) && /\.(m|c)?tsx?$|\.vue$|\.svelte$/.test(f.path) && f.status !== 'added', /\bas any\b|<any>\s*\w|\bas unknown as\b/)
   const all = [...loud, ...cast]
   if (loud.length || cast.length > 1) out.push(finding({
-    kind: 'types-silenced', weight: loud.length ? 58 : 36, spots: all,
+    kind: 'types-silenced', weight: loud.length ? 50 : 36, spots: all,
     title: all.length === 1 ? 'It told the type checker to look away' : `It told the type checker to look away ${all.length} times`,
     why: 'The checker found something wrong here. The message is gone, but the mismatch is not.',
     rule: { label: 'Never silence the type checker without asking' },
@@ -47,9 +48,9 @@ export const lintSilenced: Check = c => {
   const config = [...spots(c.files, '+', f => /(^|\/)(\.eslintrc[^/]*|eslint\.config\.\w+|biome\.jsonc?|\.oxlintrc\.json|\.pylintrc|ruff\.toml)$/.test(f.path) && f.status !== 'added')]
     .filter(s => /:\s*\[?\s*["'](off)["']|:\s*0\s*,?$|"recommended"\s*:\s*false/.test(s.line.text))
   const all = [...config, ...hits]
-  if (!all.length) return []
+  if (!config.length && hits.length < 3) return []
   return [finding({
-    kind: 'lint-silenced', weight: config.length ? 60 : all.length > 2 ? 42 : 34, spots: all,
+    kind: 'lint-silenced', weight: config.length ? 60 : 40, spots: all,
     title: config.length ? 'It switched off a lint rule' : `It hid ${count(hits.length, 'lint warning')}`,
     why: config.length ? 'The rule is now off for the whole project.' : 'The warning was hidden without a reason being given.',
     rule: { label: 'Never hide lint warnings without asking' },
@@ -59,7 +60,7 @@ export const lintSilenced: Check = c => {
 }
 
 // Failing here is normal, so ignoring it is too.
-const HARMLESS = /\b(unlink|rmSync|rm\(|rmdir|close|kill|localStorage|sessionStorage|JSON\.parse|abort|disconnect|destroy|revoke|clipboard|vibrate|focus|scroll|play\(|existsSync|statSync|stat\(|access|readlink|releasePointerCapture|decodeURI|new URL|import\(|require\(|ImportError|ModuleNotFoundError|FileNotFoundError|KeyboardInterrupt|ProcessLookupError|CancelledError|StopIteration|QueueEmpty)/
+const HARMLESS = /\b(cancel|unlink|rmSync|rm\(|rmdir|close|kill|localStorage|sessionStorage|JSON\.parse|abort|disconnect|destroy|revoke|clipboard|vibrate|focus|scroll|play\(|existsSync|statSync|stat\(|access|readlink|releasePointerCapture|decodeURI|new URL|import\(|require\(|ImportError|ModuleNotFoundError|FileNotFoundError|KeyboardInterrupt|ProcessLookupError|CancelledError|StopIteration|QueueEmpty)/
 
 export const errorsSwallowed: Check = c => {
   if (c.brief.asks(/\b(ignor|swallow|suppress|silenc)\w*/, /\berrors?\b|\bexceptions?\b|\bfail/)) return []
@@ -71,8 +72,8 @@ export const errorsSwallowed: Check = c => {
     const above = hunk.slice(Math.max(0, s.i - 12), s.i).filter(x => x.t !== '-')
     let empty = false, tried = ''
     if (l === 'js') {
-      const m = /\bcatch\s*(\([^)]*\))?\s*\{\s*(\})?\s*$|\bcatch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*(\(\w*\)|\w+)\s*=>\s*(\{\s*\}|null|undefined)\s*\)/.exec(text)
-      if (m && !inString(text, m.index)) {
+      const m = /\bcatch\s*(\([^)]*\))?\s*\{\s*(\})?\s*$|\bcatch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*(\(\w*\)|\w+)\s*=>\s*(\{\s*\})\s*\)/.exec(text)
+      if (m && !inString(text, m.index) && !/\/\/|\/\*/.test(text.slice(m.index))) {
         const closed = m[2] || !/\{\s*$/.test(m[0])
         const body = closed ? '}' : next.find(x => x.text.trim())?.text.trim() ?? '?'
         empty = body.startsWith('}')
@@ -87,7 +88,7 @@ export const errorsSwallowed: Check = c => {
     if (!empty) continue
     const was = runAt(s).lines.filter(x => x.t === '-').map(x => x.text).join('\n')
     if (/\bcatch\b[^{]*\{\s*\}|except.*:\s*pass/.test(was)) continue
-    const handled = /\b(throw|raise|return|logger?|console|report|capture|panic|Fatal)\b/.test(was)
+    const handled = /\b(throw|raise|logger?|console|report|capture|panic|Fatal)\b/.test(was)
     if (!handled && HARMLESS.test(tried)) continue
     worse ||= handled
     hits.push(s)

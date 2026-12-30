@@ -9,6 +9,19 @@ import { base, count, finding, groupBy, list, spots, type Check, type Spot } fro
 
 type Dep = { name: string; dev: boolean; file: string; spot?: Spot }
 
+/** Every package named anywhere in the repository. In a monorepo, a package used next door is not new. */
+function known(c: Change, tree: string): Set<string> {
+  const paths = [...(tree === c.base ? c.had : c.has)].filter(p => !isGenerated(p) && /(^|\/)(package\.json|requirements[^/]*\.(txt|in)|requirements\/[^/]+|pyproject\.toml|go\.mod|pnpm-workspace\.yaml)$/.test(p))
+  const out = new Set<string>()
+  for (const [p, t] of readMany(c.root, tree, paths.slice(0, 400))) {
+    if (p.endsWith('.json')) {
+      const j = json(t)
+      if (j) for (const n of [j.name, ...Object.keys({ ...j.dependencies, ...j.devDependencies, ...j.peerDependencies, ...j.optionalDependencies })]) if (n) out.add(n)
+    } else for (const m of t.matchAll(/[A-Za-z@][\w./-]*/g)) out.add(m[0].toLowerCase())
+  }
+  return out
+}
+
 const json = (t: string): any => { try { return JSON.parse(t) } catch { return null } }
 
 function newDeps(c: Change): Dep[] {
@@ -45,14 +58,14 @@ function newDeps(c: Change): Dep[] {
 }
 
 export const dependencies: Check = c => {
-  if (c.brief.asks(/\b(install|add|use|pull in|bring in|adopt|switch to|migrate to|set ?up|upgrade)\b/, /\b(package|librar|dependenc|npm|pip)\w*/)) return []
+  if (c.brief.asks(/\b(install|add|updat|bump|use|pull in|bring in|adopt|switch to|migrate to|set ?up|upgrade)(e|ing)?\b/, /\b(package|librar|dependenc|npm|pip)\w*/)) return []
   const told = (n: string) => {
     const parts = n.replace(/^@/, '').split(/[/.-]/).filter(p => p.length > 2 && !/^(com|org|github|core|react|node|js|types|cli|plugin|the|client|sdk|py|python)$/.test(p))
     // "redis" in a prompt covers ioredis.
     const inside = c.brief.sentences.some(s => (s.match(/[a-z][a-z0-9]{3,}/g) ?? []).some(w => !/^(react|node|type|core|test|tool|util|load|file|data|code|page|form|date|this|that|with)s?$/.test(w) && squash(n).includes(w)))
     return inside || c.brief.mentions(n) || parts.some(p => c.brief.mentions(p))
   }
-  const deps = newDeps(c).filter(d => !told(d.name))
+  const had = known(c, c.base), deps = newDeps(c).filter(d => !had.has(d.name) && !had.has(d.name.toLowerCase()) && !/^py\d/.test(d.name) && !told(d.name))
   if (!deps.length) return []
   const live = deps.filter(d => !d.dev)
   return [finding({
@@ -79,20 +92,7 @@ function resolveJs(from: string, to: string, has: (p: string) => boolean): strin
 export const brokenImports: Check = c => {
   const bad: { s: Spot; to: string; what: 'file' | 'package' | 'name' }[] = []
   const has = (p: string) => c.has.has(p) || onDisk(c.root, p) && !c.had.has(p)
-  const manifests = new Map<string, Set<string> | null>()
-  const declared = (from: string): Set<string>[] => {
-    const out: Set<string>[] = []
-    for (let d = dirname(from); ; d = dirname(d)) {
-      const p = d === '.' ? 'package.json' : `${d}/package.json`
-      if (!manifests.has(p)) {
-        const j = c.has.has(p) ? json(c.after(p)) : null
-        manifests.set(p, j ? new Set([j.name, ...Object.keys({ ...j.dependencies, ...j.devDependencies, ...j.peerDependencies, ...j.optionalDependencies })]) : null)
-      }
-      const m = manifests.get(p)
-      if (m) out.push(m)
-      if (d === '.' || d === '/') return out
-    }
-  }
+  let all: Set<string> | undefined
   const aliases = [...c.has].filter(p => /(^|\/)((ts|js)config[^/]*\.json|vite\.config\.\w+|webpack\.config\.\w+|babel\.config\.\w+|deno\.jsonc?|import_map\.json)$/.test(p)).map(p => c.after(p)).join('\n')
   for (const s of spots(c.files, '+', f => lang(f.path) === 'js' && !isGenerated(f.path) && !/fixture|testdata|__mocks__|template/i.test(f.path))) {
     const t = s.line.text, m = JS_IMPORT.exec(t)
@@ -110,8 +110,8 @@ export const brokenImports: Check = c => {
       for (const n of names) if (n !== 'default' && !new RegExp(`(^|[^\\w$])${n.replace(/\$/g, '\\$')}([^\\w$]|$)`).test(text)) bad.push({ s, to: `${n} from ${to}`, what: 'name' })
     } else if (/^(@[\w-]+\/)?[a-z][\w.-]*(\/|$)/.test(to) && !to.startsWith('node:')) {
       const pkg = to.startsWith('@') ? to.split('/').slice(0, 2).join('/') : to.split('/')[0]!
-      const known = declared(s.file.path)
-      if (!known.length || known.some(k => k.has(pkg) || k.has('@types/' + pkg.replace(/^@/, '').replace('/', '__')))) continue
+      all ??= known(c, c.now)
+      if (![...c.has].some(p => base(p) === 'package.json') || all.has(pkg) || all.has('@types/' + pkg.replace(/^@/, '').replace('/', '__'))) continue
       if (builtinModules.includes(pkg) || /^(virtual|astro|bun|cloudflare|vscode|electron|server-only|client-only|deno)$/.test(pkg)) continue
       if (aliases.includes(`"${pkg}`) || aliases.includes(`'${pkg}`) || aliases.includes(`"${pkg.split('/')[0]}/*`) || /"baseUrl"/.test(aliases) && [...c.has].some(p => p.includes(`${pkg}/`) || base(p).startsWith(pkg + '.'))) continue
       let dir = dirname(s.file.path), found = false
@@ -165,13 +165,13 @@ const grams = (ls: string[]) => {
 export const duplicates: Check = c => {
   const fresh: { b: Block; path: string; g: Set<string>; spot: Spot; n: number }[] = []
   for (const f of c.files) {
-    if (!isSource(f.path) || f.status === 'deleted' || f.binary || /\.(stories|config)\.\w+$|migrat/i.test(f.path)) continue
+    if (!isSource(f.path) || f.status === 'deleted' || f.binary || /\.(stories|config)\.\w+$|migrat|\.[jt]sx$/i.test(f.path)) continue
     const plus = new Map([...spots([f], '+')].map(s => [s.line.new!, s]))
     if (!plus.size) continue
     const old = new Set(f.status === 'added' ? [] : functions(c.before(f.oldPath), lang(f.path)).map(b => b.name))
     for (const b of functions(c.after(f.path), lang(f.path))) {
       const spot = plus.get(b.from + 1), s = shape(b)
-      if (spot && !old.has(b.name) && s.length >= 5) fresh.push({ b, path: f.path, g: grams(s), spot, n: s.length })
+      if (spot && !old.has(b.name) && !/^(GET|POST|PUT|PATCH|DELETE|run|main|handler?|loader|action|up|down|setup|init|render|default|execute|process)$/i.test(b.name) && s.length >= 5) fresh.push({ b, path: f.path, g: grams(s), spot, n: s.length })
     }
   }
   if (!fresh.length || fresh.length > 400) return []
@@ -179,10 +179,11 @@ export const duplicates: Check = c => {
   const pool = readMany(c.root, c.base, [...c.had].filter(p => langs.has(lang(p)) && isSource(p) && !/\.d\.ts$|migrat/i.test(p)).slice(0, 4000))
   // Moved code is not a copy, so ignore anything this change also takes away.
   const gone = new Set([...spots(c.files, '-')].map(s => `${s.file.oldPath}:${s.line.old}`))
+  const touched = new Set(c.files.map(f => f.oldPath))
   type Match = { f: typeof fresh[number]; path: string; b: Block; score: number }
   const all: Match[] = []
   for (const [path, text] of pool) for (const b of functions(text, lang(path))) {
-    if (gone.has(`${path}:${b.from + 1}`) || b.to - b.from < 5) continue
+    if (gone.has(`${path}:${b.from + 1}`) || b.to - b.from < 5 || (touched.has(path) && !c.after(path).includes(b.lines.join('\n')))) continue
     let g: Set<string> | null = null
     for (const f of fresh) {
       if (lang(path) !== lang(f.path)) continue
@@ -193,7 +194,7 @@ export const duplicates: Check = c => {
       let n = 0
       for (const x of f.g) if (g.has(x)) n++
       const score = n / (g.size + f.g.size - n)
-      if (score >= (same ? 0.5 : 0.8)) all.push({ f, path, b, score })
+      if (score >= (same ? 0.6 : 0.87)) all.push({ f, path, b, score })
     }
   }
   const one = new Map<Match['f'], Match>()
@@ -216,11 +217,10 @@ export const duplicates: Check = c => {
 }
 
 const AREAS: [string, RegExp, RegExp][] = [
-  ['billing', /(^|[/_.-])(billing|payments?|checkout|invoices?|subscriptions?|stripe|pricing|refunds?|payouts?)([/_.-]|$)/i, /\b(bill|pay|checkout|invoice|subscri|stripe|pric|refund|payout|charg|plan|money|purchas)\w*/],
+  ['billing', /(^|[/_.-])(billing|payments?|checkout|invoices?|stripe|pricing|refunds?|payouts?)([/_.-]|$)/i, /\b(bill|pay|checkout|invoice|subscri|stripe|pric|refund|payout|charg|plan|money|purchas)\w*/],
   ['sign-in and permissions', /(^|[/_.-])(auth|authentication|authorization|login|sessions?|permissions?|rbac|acl|oauth|sso|password|passwords)([/_.-]|$)/i, /\b(auth|log ?in|sign|session|permission|role|oauth|sso|password|token|access|user|account|security)\w*/],
   ['deployment', /(^|\/)(terraform|infra|k8s|kubernetes|helm|deploy|pulumi)\/|\.tf$|(^|\/)(Dockerfile|docker-compose[\w.-]*|fly\.toml|vercel\.json|wrangler\.(toml|jsonc?))$/i, /\b(deploy|infra|terraform|docker|kube|k8s|helm|container|host|server|vercel|cloudflare|fly|cloud|environment|ship|build)\w*/],
   ['the pipeline', /^\.github\/workflows\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile)$/, /\b(ci|pipeline|workflow|action|github|build|release|deploy|test)\w*/],
-  ['encryption', /(^|[/_.-])(crypto|encryption|encrypt|cipher|signing|kms)([/_.-]|$)/i, /\b(crypt|encrypt|cipher|sign|key|secur|hash)\w*/],
 ]
 
 export const areas: Check = c => {
@@ -228,10 +228,10 @@ export const areas: Check = c => {
   const real = c.files.filter(f => f.status === 'modified' && !f.binary && !isTest(f.path) && !isDoc(f.path) && !isGenerated(f.path))
   const total = c.files.filter(f => !isGenerated(f.path) && !isTest(f.path)).length
   return AREAS.flatMap(([name, path, words]) => {
-    const hit = real.filter(f => path.test(f.path))
+    const hit = real.filter(f => path.test(f.path) && !/\.([jt]sx|vue|svelte|css|json|snap)$/.test(f.path) && !/(^|\/)(emails?|templates|locales|i18n)\//.test(f.path) && !(/sign-in|billing/.test(name) && !isSource(f.path)))
     // When most of the change is in one place, that place is the task.
     if (!hit.length || hit.length * 3 > total || c.brief.mentions(words) || hit.some(f => c.brief.mentions(base(f.path).replace(/\.\w+$/, '')))) return []
-    const ls = hit.flatMap(f => [...spots([f], '+'), ...spots([f], '-')].filter(s => s.line.text.trim() && !/^\s*(import|from|\/\/|#)/.test(s.line.text)))
+    const ls = hit.flatMap(f => [...spots([f], '+'), ...spots([f], '-')].filter(s => s.line.text.trim() && !/^\s*(import|from|\/\/|\/?\*|#|[}{)\]]*,?$)/.test(s.line.text)))
     if (!ls.length) return []
     const first = groupBy(ls, s => s.file)
     return [finding({
@@ -245,7 +245,7 @@ export const areas: Check = c => {
 }
 
 export const filesDeleted: Check = c => {
-  const gone = c.files.filter(f => f.status === 'deleted' && !isTest(f.path) && !isGenerated(f.path) && f.removed > 4)
+  const gone = c.files.filter(f => f.status === 'deleted' && isSource(f.path) && f.removed > 9)
   if (!gone.length || c.brief.asks(REMOVE, gone.map(f => base(f.path).replace(/\.\w+$/, ''))) || c.brief.asks(/\b(remov|delet|clean|prun|replac|rewrit|consolidat|migrat|drop|strip|merg|unused|dead)\w*/, /\b(file|code|old|legacy|unused|dead|module|component|folder|director|page|feature)\w*/)) return []
   const added = new Set([...spots(c.files, '+')].map(s => s.line.text.trim()).filter(t => t.length > 8))
   const real = gone.filter(f => {
@@ -255,7 +255,7 @@ export const filesDeleted: Check = c => {
   if (!real.length) return []
   const lines = real.reduce((n, f) => n + f.removed, 0)
   return [finding({
-    kind: 'files-deleted', weight: real.some(f => isSource(f.path)) ? 56 : 40,
+    kind: 'files-deleted', weight: 56,
     excerpts: real.slice(0, 2).map(f => ({ file: f.path, lines: f.hunks[0]!.lines.slice(0, 5).map((l, i) => ({ ...l, hit: i === 0 })) })),
     title: real.length === 1 ? `It deleted ${base(real[0]!.path)}` : `It deleted ${real.length} files`,
     why: `${real.length === 1 ? `${lines} lines` : `${list(real.map(f => base(f.path)))}, ${lines} lines in all`}. You did not ask for that, and the code was not moved anywhere else.`,

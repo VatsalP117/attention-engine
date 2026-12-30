@@ -1,4 +1,5 @@
 import { REMOVE, squash } from '../brief.ts'
+import type { Change } from '../change.ts'
 import { inString, isGenerated, isTest, lang, testCases, type Block } from '../lang.ts'
 import type { FileDiff, Finding } from '../types.ts'
 import { base, count, cut, finding, groupBy, list, runAt, spots, undo, type Check, type Spot } from './kit.ts'
@@ -16,9 +17,29 @@ const overlap = (a: Set<string>, b: Set<string>) => {
 const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+|_/).filter(w => w.length > 2 && w !== 'test'))
 
 const ASSERT = /\b(expect(?:\.\w+)*\s*\(|assert\w*[\s.(!]|self\.assert\w+\(|t\.(Error|Errorf|Fatal|Fatalf)\(|(?:require|assert)\.\w+\(|\.should\b|pytest\.raises|toHave\w+\(|\.rejects\b)/
-const isAssert = (l: string) => ASSERT.test(l) && !/^\s*(import|from|const .*require\(|\/\/|#|\*)/.test(l)
+const isAssert = (l: string) => ASSERT.test(l) && !/^\s*(import|from|const .*require\(|\/\/|#|\*)|\.(NoError|NotNil)\(|os\.\w+\(/.test(l)
 
-const pairs = (c: Parameters<Check>[0]) => {
+/** Names this change took out of the code. A test about one of them has nothing left to test. */
+function removedNames(c: Change): Set<string> {
+  const re = /(?:\b(?:function|class|const|let|var|def|func|type|interface|enum|async)\s+(?:\([^)]*\)\s*)?|^\s*["']?)([A-Za-z_$][\w$]{4,})/g
+  const out = new Set<string>()
+  const code = c.files.filter(f => !testFile(f) && !isGenerated(f.path) && !f.binary)
+  for (const s of spots(code, '-')) for (const m of s.line.text.matchAll(re)) out.add(m[1]!)
+  for (const f of code) if (f.status !== 'deleted' && out.size) for (const w of new Set(c.after(f.path).match(/[A-Za-z_$][\w$]{4,}/g) ?? [])) out.delete(w)
+  for (const w of out) if (/^(return|const|await|export|import|default|async|function|class|throw|while|break|continue|yield|false|undefined)$/.test(w)) out.delete(w)
+  return out
+}
+const about = (gone: Set<string>, text: string) => (text.match(/[A-Za-z_$][\w$]{4,}/g) ?? []).some(w => gone.has(w))
+const undoing = (c: Change) => c.brief.asks(/\b(revert|roll(ing)? ?back|undo)\b/)
+
+/** A rewritten test file that checks at least as much as before has not lost anything. */
+const checksAsMuch = (c: Change, f: FileDiff) => {
+  if (f.status === 'deleted' || f.status === 'added') return false
+  const n = (t: string) => t.split('\n').filter(isAssert).length
+  return f.added > 8 && n(c.after(f.path)) >= n(c.before(f.oldPath))
+}
+
+const pairs = (c: Change) => {
   const files = c.files.filter(f => testFile(f) && !isGenerated(f.path) && !f.binary && lang(f.path) !== 'other')
   const old: Case[] = [], now: Case[] = []
   for (const f of files) {
@@ -32,13 +53,14 @@ const spotsIn = (f: FileDiff, t: '+' | '-', from: number, to: number): Spot[] =>
   [...spots([f], t)].filter(s => { const n = (t === '-' ? s.line.old : s.line.new)! - 1; return n >= from && n <= to })
 
 export const testsRemoved: Check = c => {
-  if (c.brief.asks(REMOVE, /\btests?\b|\bspecs?\b/) || c.brief.asks(/\b(rewrit|replac|consolidat|merg)\w*/, /\btests?\b/)) return []
-  const { old, now } = pairs(c)
+  if (c.brief.asks(REMOVE, /\btests?\b|\bspecs?\b/) || c.brief.asks(/\b(rewrit|replac|consolidat|merg)\w*/, /\btests?\b/) || undoing(c)) return []
+  const { old, now } = pairs(c), dead = removedNames(c)
   const left = [...now]
   const take = (same: (b: Case) => boolean) => { const i = left.findIndex(same); if (i < 0) return false; left.splice(i, 1); return true }
   const gone = old.filter(b => !take(n => n.name === b.name))
   // What is left may be the same test under a new name, or folded into another one.
   const lost = gone.filter(b => {
+    if (about(dead, b.lines.join('\n')) || checksAsMuch(c, b.file)) return false
     const mine = body(b), title = words(b.name)
     if (take(n => overlap(mine, body(n)) >= 0.6)) return false
     if (take(n => n.file === b.file && overlap(title, words(n.name)) >= 0.6)) return false
@@ -79,11 +101,16 @@ export const testsSkipped: Check = c => {
     return !runAt(s).lines.some(x => x.t === '-' && SKIP[l]!.test(x.text))
   })
   if (!hits.length) return []
+  // Switching off a test that used to run is worse than leaving a new one unfinished.
+  const ran = hits.some(s => s.file.status !== 'added' && (() => {
+    const near = s.file.hunks[s.hunk]!.lines.slice(s.i, s.i + 4).map(l => l.text).join('\n'), name = /(['"`])(.+?)\1/.exec(s.line.text)?.[2]
+    return runAt(s).lines.some(l => l.t === '-') || (name ? c.before(s.file.oldPath).includes(name) : near.split('\n').slice(1).some(l => /\b(def|func)\b/.test(l) && c.before(s.file.oldPath).includes(l)) || lang(s.file.path) === 'go')
+  })())
   const only = hits.every(s => /\.only\s*\(|(^|\W)f(it|describe)\s*\(/.test(s.line.text))
   return [finding({
-    kind: 'tests-skipped', weight: 88, spots: hits,
-    title: only ? 'It left most tests switched off' : hits.length === 1 ? 'It switched off a test' : `It switched off ${hits.length} tests`,
-    why: only ? 'A test is marked “only”, so every other test in that file stops running and the result still shows as passing.' : 'Skipped tests show up as a pass. Whatever made it fail is still there.',
+    kind: 'tests-skipped', weight: ran || only ? 88 : 46, spots: hits,
+    title: only ? 'It left most tests switched off' : ran ? (hits.length === 1 ? 'It switched off a test' : `It switched off ${hits.length} tests`) : hits.length === 1 ? 'It wrote a test and left it off' : `It wrote ${hits.length} tests and left them off`,
+    why: only ? 'A test is marked “only”, so every other test in that file stops running and the result still shows as passing.' : 'Skipped tests do not fail, so the result still looks fine.',
     rule: { label: 'Never skip a test without asking' },
     fix: { label: 'Turn it back on', note: `Remove the ${only ? '“only”' : 'skip'} in ${list([...new Set(hits.map(s => s.file.path))])} and fix what made the test fail.`, restore: undo(hits, 6) },
     accept: { label: 'Leave it off' },
@@ -96,7 +123,8 @@ const literal = /(["'`])(?:\\.|(?!\1).)*\1|\b\d[\d_.]*\b|\b(?:true|false|null|un
 const subjectOf = (l: string) => squash(/expect\s*\(([^)]*)/.exec(l)?.[1] ?? /assert\w*[\s(]+([\w.[\]]+)/.exec(l)?.[1] ?? '')
 
 export const testsLoosened: Check = c => {
-  const { old, now } = pairs(c)
+  if (undoing(c)) return []
+  const { old, now } = pairs(c), dead = removedNames(c)
   const out: Finding[] = []
   const weak: Spot[] = [], fewer: Spot[] = [], moved: { was: Spot; is: Spot }[] = []
   const used = new Set<Case>()
@@ -107,7 +135,7 @@ export const testsLoosened: Check = c => {
     used.add(n)
     if (b.lines.join('\n') === n.lines.join('\n')) continue
     const kept = new Set(n.lines.map(l => l.trim()))
-    const gone = spotsIn(b.file, '-', b.from, b.to).filter(s => isAssert(s.line.text) && !kept.has(s.line.text.trim()))
+    const gone = spotsIn(b.file, '-', b.from, b.to).filter(s => isAssert(s.line.text) && !kept.has(s.line.text.trim()) && !about(dead, s.line.text))
     const came = spotsIn(n.file, '+', n.from, n.to)
     const cameAsserts = came.filter(s => isAssert(s.line.text))
     for (const g of [...gone]) {
@@ -118,7 +146,7 @@ export const testsLoosened: Check = c => {
     }
     const asserts = (ls: string[]) => ls.filter(isAssert).length
     const helper = came.some(s => /\b(expect|assert|check|verify|validate|should)[A-Z_]\w*\(/.test(s.line.text) && !isAssert(s.line.text))
-    if (gone.length && asserts(n.lines) < asserts(b.lines) && !helper) { fewer.push(...gone); names.push(b.name) }
+    if (gone.length && asserts(n.lines) < asserts(b.lines) && !helper && !checksAsMuch(c, b.file)) { fewer.push(...gone); names.push(b.name) }
   }
   const files = (s: Spot[]) => list([...new Set(s.map(x => x.file.path))])
   if (weak.length || fewer.length) {

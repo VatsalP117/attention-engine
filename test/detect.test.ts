@@ -133,9 +133,20 @@ test('areas nobody mentioned', () => {
   is([], b, a, 'continue')
 })
 test('deleted files', () => {
-  const b = { 'src/old.ts': 'const alpha = 1234\nconst bravo = 1234\nconst charlie = 123\nconst delta = 1234\nconst echo = 12345\n' }
+  const b = { 'src/old.ts': Array.from({ length: 12 }, (_, i) => `const value${i} = ${i * 1000}\n`).join('') }
   is(['files-deleted'], b, { 'src/old.ts': null }, 'make the page load faster')
   is([], b, { 'src/old.ts': null }, 'remove unused code')
+})
+test('noise seen in real repositories', () => {
+  // A package used elsewhere in the same monorepo.
+  const two = { 'package.json': '{"name":"r","dependencies":{"ms":"1"}}\n', 'packages/a/package.json': '{\n "name": "a",\n "dependencies": {\n  "x": "1"\n }\n}\n', 'packages/a/i.ts': '1\n' }
+  is([], two, { 'packages/a/package.json': '{\n "name": "a",\n "dependencies": {\n  "x": "1",\n  "ms": "1"\n }\n}\n', 'packages/a/i.ts': "import ms from 'ms'\n" }, 'show how long it took')
+  // A test whose subject was removed.
+  is([], { 'src/f.ts': 'export function oldThing() { return 1 }\nexport const other = 2\n', 'src/f.test.ts': "test('a', () => {\n  expect(oldThing()).toBe(1)\n})\ntest('b', () => {\n  expect(other).toBe(2)\n})\n" }, { 'src/f.ts': 'export const other = 2\n', 'src/f.test.ts': "test('b', () => {\n  expect(other).toBe(2)\n})\n" }, 'tidy up')
+  // A revert, a fallback value, and a key made of words.
+  is([], ADD, { 'src/add.test.ts': T.replace(second, '') }, 'revert the last commit')
+  is([], { 'a.ts': 'x\n' }, { 'a.ts': 'x\nconst team = await getTeam(id).catch(() => null)\n' })
+  is([], { 'a.json': '{}\n' }, { 'a.json': '{\n"password_hint": "数字数字数字数字数字数字1数字数字数字数字"\n}\n' })
 })
 test('ordinary work stays quiet, and the list stays short', () => {
   is([], ADD, { 'src/add.ts': 'export const add = (a: number, b: number) => a + b\nexport const sub = (a: number, b: number) => a - b\n', 'src/add.test.ts': T + "\ntest('subtracts', () => {\n  expect(sub(3, 1)).toBe(2)\n})\n" }, 'add subtraction')

@@ -3,7 +3,7 @@ import { inString, isComment, isDoc, isGenerated, isSource, isTest, lang, lead }
 import type { Finding } from '../types.ts'
 import { base, finding, groupBy, list, runAt, spots, undo, type Check, type Spot } from './kit.ts'
 
-const GUARD = /\b(@?\w*(?:require|ensure|assert|check|verify|validate|must|is|has|needs?|with|protect)_?(?:auth(?!or\b|ors\b)\w*|login|logged_?in|admin|owner\w*|permissions?|roles?|access|session|signature|token|jwt|csrf|scopes?|tenant)\w*|authenticate\w*|authoriz\w*|login_required|permission_required|permission_classes|csrf_protect|rate_?limit\w*|can(?:Access|Edit|View|Delete|Manage)\w*)\b/i
+const GUARD = /\b(@?\w*(?:(?:is|has)_?(?:auth(?:enticated|orized)?|permissions?|roles?|access|admin|owner|logged_?in)\b|(?:require|ensure|assert|check|verify|validate|must|needs?|with|protect)_?(?:auth(?!or\b|ors\b)\w*|login|logged_?in|admin|owner\w*|permissions?|roles?|access|session|signature|token|jwt|csrf|scopes?|tenant)\w*)|authenticate\w*|authoriz\w*|login_required|permission_required|permission_classes|csrf_protect|rate_?limit\w*|can(?:Access|Edit|View|Delete|Manage)\w*)\b/i
 
 export const guardRemoved: Check = c => {
   if (c.brief.asks(REMOVE, /\b(auth|permission|guard|login|rate.?limit|access check|csrf|role)/)) return []
@@ -28,6 +28,13 @@ export const guardRemoved: Check = c => {
       const above = run.lines.slice(0, s.i - run.from).findLast(l => l.t === '-' && lead(l.text) < lead(t) && /\b(function|def|func|class|get|post|put|patch|delete|route)\b|=>|\)\s*\{/.test(l.text) && !/^\s*(if|for|while|else|try)\b/.test(l.text))
       if (above && !run.lines.some(l => l.t === '+' && lead(l.text) <= lead(above.text) && l.text.slice(0, lead(above.text) + 18) === above.text.slice(0, lead(above.text) + 18))) continue
       if (/^\s*[\w.]+\.(get|post|put|patch|delete|use|route)\(/.test(t) && !/\.use\(/.test(t) && !run.lines.some(l => l.t === '+' && /['"`]([^'"`]+)['"`]/.exec(l.text)?.[1] === /['"`]([^'"`]+)['"`]/.exec(t)?.[1])) continue
+      // Something shown only to some people, taken out along with its condition.
+      if (/^\s*\}?\s*(else )?if\b/.test(t)) {
+        const inner = run.lines.slice(s.i - run.from + 1).filter(l => l.t === '-' && lead(l.text) > lead(t))
+        const refuses = /\b(throw|raise|return|abort|redirect|deny|reject|next\(|40[13]|panic|exit|continue)\b/i.test(t + inner.map(l => l.text).join('\n'))
+        const kept = inner.some(l => l.text.trim().length > 6 && run.lines.some(x => x.t === '+' && x.text.trim() === l.text.trim()))
+        if (inner.length && !refuses && !kept) continue
+      }
       hits.push({ s, name })
     }
   }
@@ -54,7 +61,7 @@ const OPEN: [RegExp, string, string][] = [
 ]
 export const openedUp: Check = c => {
   const out: Finding[] = []
-  const keep = (p: string) => !isTest(p) && !isDoc(p) && !isGenerated(p) && !/\.(md|css|svg|lock)$/.test(p)
+  const keep = (p: string) => !isTest(p) && !isDoc(p) && !isGenerated(p) && !/\.(md|css|svg|lock)$|sanitiz/i.test(p)
   for (const [re, title, why] of OPEN) {
     const html = /raw HTML/.test(title)
     const hits = [...spots(c.files, '+', f => keep(f.path))].filter(s => {
@@ -77,17 +84,17 @@ export const openedUp: Check = c => {
 const KEYS: [RegExp, string][] = [
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, 'AWS key'], [/\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_\w{40,}/g, 'GitHub token'], [/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}/g, 'AI API key'],
   [/\b[sr]k_live_[A-Za-z0-9]{16,}/g, 'live Stripe key'], [/\bxox[abposr]-[A-Za-z0-9-]{20,}/g, 'Slack token'], [/\bAIza[A-Za-z0-9_-]{35}\b/g, 'Google API key'], [/\bnpm_[A-Za-z0-9]{36}\b/g, 'npm token'],
-  [/\bsb_secret_[A-Za-z0-9_-]{20,}/g, 'Supabase secret key'], [/-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g, 'private key'], [/\b[a-z+]+:\/\/[\w.-]+:([^@\s'"$<{}]{8,})@(?!localhost|127\.|db\b|postgres\b|mysql\b|redis\b|host\b|example)[\w.-]+/g, 'database password'],
+  [/\bsb_secret_[A-Za-z0-9_-]{20,}/g, 'Supabase secret key'], [/-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/g, 'private key'], [/\b[a-z+]+:\/\/[\w.-]+:([^@\s'"$<{}/]{8,})@(?!localhost|127\.|db\b|postgres\b|mysql\b|redis\b|host\b|example)[\w.-]+/g, 'database password'],
 ]
 const NAMED = /\b\w*(?:api_?key|secret|passwd|password|access_?token|auth_?token|private_?key)\w*['"]?\s*[:=]\s*(['"])([^'"\s]{16,})\1/gi
-const FAKE = /example|placeholder|your|xxx|changeme|change_me|dummy|fake|sample|test|todo|<|\$\{|process\.env|0{6}|1234567|abcdef|redacted|\*{3}|•/i
+const FAKE = /^\$2[aby]\$|HASH|example|placeholder|your|xxx|changeme|change_me|dummy|fake|sample|test|todo|<|\$\{|process\.env|0{6}|1234567|abcdef|redacted|\*{3}|•/i
 
 const bits = (s: string) => { const n = new Map<string, number>(); for (const c of s) n.set(c, (n.get(c) ?? 0) + 1); return -[...n.values()].reduce((a, k) => a + k / s.length * Math.log2(k / s.length), 0) }
 
 function secretsIn(t: string, strict: boolean): { text: string; what: string }[] {
   const out: { text: string; what: string }[] = []
-  for (const [re, what] of KEYS) for (const m of t.matchAll(re)) if (!FAKE.test(m[0])) out.push({ text: m[1] ?? m[0], what })
-  if (!strict) for (const m of t.matchAll(NAMED)) if (!FAKE.test(m[0]) && bits(m[2]!) > 3.6 && /\d/.test(m[2]!) && !/^[\w-]+(\.[\w-]+)+$|^\/|^https?:|[ (){}]/.test(m[2]!)) out.push({ text: m[2]!, what: 'secret' })
+  for (const [re, what] of KEYS) if (!strict || what !== 'database password') for (const m of t.matchAll(re)) if (!FAKE.test(m[0])) out.push({ text: m[1] ?? m[0], what })
+  if (!strict) for (const m of t.matchAll(NAMED)) if (!FAKE.test(m[0]) && !FAKE.test(m[2]!) && /^[\x21-\x7e]+$/.test(m[2]!) && bits(m[2]!) > 3.6 && /\d/.test(m[2]!) && !/^[\w-]+(\.[\w-]+)+$|^\/|^https?:|[ (){}]/.test(m[2]!)) out.push({ text: m[2]!, what: 'secret' })
   return out
 }
 

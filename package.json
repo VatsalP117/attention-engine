@@ -2,13 +2,16 @@
   "name": "stickout",
   "version": "0.1.0",
   "description": "See what sticks out after a coding agent finishes.",
+  "license": "MIT",
   "type": "module",
   "private": true,
   "bin": {
     "stickout": "dist/stickout.mjs"
   },
   "files": [
-    "dist"
+    "dist",
+    "src/ui/OFL-FunnelDisplay.txt",
+    "src/ui/OFL-GeistMono.txt"
   ],
   "engines": {
     "node": ">=20"

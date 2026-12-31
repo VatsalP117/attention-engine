@@ -96,3 +96,7 @@ The time on a receipt is only what was measured: answering questions, counted up
 ## Working on Stickout
 
 `npm run check` checks types, builds and runs the tests. `docs/build-log.md` has the state of the build, and `docs/research-and-product-plan.md` has the research and the decisions. `film/` and `prototype/` hold the early concept, including a paper sketch step that was dropped.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The two fonts on the review page, Funnel Display and Geist Mono, are under the SIL Open Font License. Their licences are in `src/ui`.

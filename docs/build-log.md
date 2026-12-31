@@ -33,5 +33,5 @@
 
 ## Next
 
-- Choose a licence, then publish to npm. The package is still marked private.
+- Publish to npm. The licence is MIT. The package is still marked private so it cannot be published by accident.
 - Mutation testing, as the plan says.

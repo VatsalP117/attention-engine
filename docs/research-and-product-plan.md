@@ -191,7 +191,7 @@ flowchart LR
 
 1. **Which part first:** the review after the run. It needs no change in habits.
 2. **What kind of software:** backend and full-stack repositories in TypeScript, JavaScript, Python, Go and SQL. Taste in visual design is out of scope for now.
-3. **Open source or commercial:** build it local first, with no account and no telemetry. The licence is still the owner's decision.
+3. **Open source or commercial:** build it local first, with no account and no telemetry. The licence is MIT.
 
 ### Rules for the product itself
 

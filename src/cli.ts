@@ -3,8 +3,10 @@ import { parseArgs } from 'node:util'
 import { audit } from './audit.ts'
 import { check } from './check.ts'
 import { pickChange } from './change.ts'
+import { clear, notesOn, settle } from './desk.ts'
 import { repoRoot } from './git.ts'
 import { hook, turnOff, turnOn } from './hooks.ts'
+import { menuOff, menuOn } from './menu.ts'
 import { bold, dim, listFindings, red } from './print.ts'
 import { readMore } from './reader.ts'
 import { receipt } from './receipt.ts'
@@ -20,6 +22,7 @@ ${bold('stickout')} <ref>        the same, for everything since a branch or comm
 
 ${bold('stickout on')}           make agents ask before anything that cannot be undone
 ${bold('stickout off')}          stop doing that
+${bold('stickout menu')}         show in the macOS menu bar when an agent needs you        ${dim('stickout menu off')}
 ${bold('stickout rules')}        list your rules        ${dim('stickout rules remove <number>')}
 ${bold('stickout check')}        fail when a change breaks a rule, for your pipeline
 ${bold('stickout receipt')}      print what was decided, for a pull request
@@ -46,12 +49,13 @@ async function main() {
     allowPositionals: true,
     options: {
       help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, print: { type: 'boolean' }, base: { type: 'string' },
-      'second-reader': { type: 'boolean' }, 'try-tests': { type: 'boolean' }, 'test-command': { type: 'string' }, port: { type: 'string' }, 'no-open': { type: 'boolean' }, all: { type: 'boolean' },
+      'second-reader': { type: 'boolean' }, 'try-tests': { type: 'boolean' }, 'test-command': { type: 'string' }, port: { type: 'string' }, 'no-open': { type: 'boolean' }, open: { type: 'boolean' }, all: { type: 'boolean' },
     },
   })
   const [cmd = '', ...rest] = positionals
   if (opt.version) return say(VERSION)
   if (opt.help || cmd === 'help') return say(HELP)
+  if (cmd === 'menu') return say(rest[0] === 'off' ? menuOff() : menuOn())
   const root = repoRoot(process.cwd()) ?? stop('This folder is not in a git repository. Go into a project and run stickout there.')
   const pick = (ref?: string) => pickChange(root, ref, id => load(root).sessions[id])
 
@@ -80,8 +84,11 @@ async function main() {
     if (score) saveState(root, s => { s.scores[picked.change.session?.id ?? picked.change.base] = score })
   }
   const review = new Review(picked, extra)
+  settle(root, review.key, review.shown.filter(f => !review.choices().some(x => x.id === f.id)))
+  // Opened from the menu bar, but there is nothing left to see.
+  if (opt.open && !review.shown.length) for (const n of notesOn(root)) if (n.state === 'sticks') clear(root, n.session)
   const lines = picked.change.files.reduce((n, f) => n + f.added + f.removed, 0)
-  if (opt.print || (!process.stdout.isTTY && !opt['no-open'])) return say(listFindings(review.shown, lines, picked, review.more))
+  if (opt.print || (!process.stdout.isTTY && !opt['no-open'] && !opt.open)) return say(listFindings(review.shown, lines, picked, review.more))
   if (!review.shown.length) return say(listFindings([], lines, picked))
 
   const { url, done, close } = await serve(review, Number(opt.port) || 0)

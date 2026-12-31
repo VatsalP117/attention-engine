@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Brief, names } from './brief.ts'
 import { diskText, makeChange, meant, notes, startOf } from './change.ts'
+import { clear, HOME as home, readNote, tell } from './desk.ts'
 import { detectAll, top } from './detect/index.ts'
 import { covered, doorsInCommand, doorsInFile, type Door } from './doors.ts'
 import { git, repoRoot, snapshot, tryGit } from './git.ts'
@@ -20,7 +21,7 @@ type Tool = 'claude' | 'codex'
 
 /* ---- turning it on and off ---- */
 
-const HOME = () => join(process.env.STICKOUT_HOME ?? join(homedir(), '.stickout'), 'stickout.mjs')
+const COPY = () => join(home(), 'stickout.mjs')
 const FILES: Record<Tool, string> = { claude: '.claude/settings.local.json', codex: '.codex/hooks.json' }
 const EVENTS: [string, string | undefined, number][] = [
   ['UserPromptSubmit', undefined, 20], ['PreToolUse', 'Bash|Edit|Write|MultiEdit|apply_patch|AskUserQuestion', 15], ['PostToolUse', 'AskUserQuestion', 15], ['Stop', undefined, 60],
@@ -48,15 +49,15 @@ const usesCodex = (root: string) => existsSync(join(root, '.codex')) || existsSy
 
 export function turnOn(root: string): string {
   // Its own copy, because a copy fetched by npx is cleared away later.
-  const self = fileURLToPath(import.meta.url), home = HOME()
-  if (self !== home) { mkdirSync(dirname(home), { recursive: true }); copyFileSync(self, home) }
+  const self = fileURLToPath(import.meta.url), copy = COPY()
+  if (self !== copy) { mkdirSync(dirname(copy), { recursive: true }); copyFileSync(self, copy) }
   const tools: Tool[] = usesCodex(root) ? ['claude', 'codex'] : ['claude']
   // Read them all before writing any, so a broken file stops this before it starts.
   const now = tools.map(t => ({ t, path: join(root, FILES[t]), settings: without(readJson(join(root, FILES[t]))) }))
   for (const { t, path, settings } of now) {
     const quote = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
     // If anything about Stickout breaks, the agent carries on as if it were not there.
-    const command = `${quote(process.execPath)} ${quote(home)} hook ${t} || true`
+    const command = `${quote(process.execPath)} ${quote(copy)} hook ${t} || true`
     const hooks: Json = { ...settings.hooks }
     for (const [event, matcher, timeout] of EVENTS) hooks[event] = [...(hooks[event] ?? []), { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command, timeout }] }]
     write(path, JSON.stringify({ ...settings, hooks }, null, 2) + '\n')
@@ -174,6 +175,7 @@ function before(tool: Tool, root: string, input: Json, id: string): Json | null 
     mem.doors = [...(mem.doors ?? []).filter(x => !shut.some(y => doorId(y) === x.id)), ...shut.map(({ ok: _, ...door }) => ({ id: doorId(door), door, at: Date.now() }))]
   })
   const more = shut.length > 1 ? ` The same goes for: ${shut.slice(1).map(x => `${x.act} ("${x.no}" or "${x.yes}")`).join('; ')}. Ask about each one separately.` : ''
+  tell(root, id, tool, { state: 'asking', text: `It wants to ${d.act}`, count: shut.length })
   return deny(`Stopped by Stickout. This would ${d.act}. ${d.why} The person did not ask for it. ${howToAsk(tool, d)}${more} If they agree, do the same thing again and it will go through. If not, carry on without it. Do not look for another way to do it.`)
 }
 
@@ -210,13 +212,16 @@ function prompted(root: string, input: Json, id: string) {
   })
 }
 
+/** A door the agent was stopped at since the person last spoke, with no answer yet. */
+const asking = (root: string, id: string) => load(root).sessions[id]?.doors?.find(d => !d.answer && d.at >= (readNote(root, id)?.prompted ?? 0))
+
 function finished(tool: Tool, root: string, input: Json, id: string): Json | null {
   const m = load(root).sessions[id]
   if (!m?.base) return null
   const session = (input.transcript_path && existsSync(input.transcript_path) ? (tool === 'claude' ? readClaude : readCodex)(input.transcript_path) : null)
     ?? { id, tool, file: '', cwd: root, start: 0, end: 0, prompts: [], commands: [], edited: [], questions: [], agentMs: 0 }
   const now = snapshot(root), c = makeChange(root, onlyTheirs(root, startOf(root, m, session.start), now, session).base, now, session, m.prompts)
-  if (!c.files.length && !session.commands.length) return null
+  if (!c.files.length && !session.commands.length) { if (!asking(root, id)) clear(root, id); return null }
   const all = detectAll(c)
   recordAsked(c, all)
   const state = load(root), book = rulesFor(c)
@@ -234,7 +239,11 @@ function finished(tool: Tool, root: string, input: Json, id: string): Json | nul
     })
     return { decision: 'block', reason: `Stickout checked the whole change before you finish. Fix ${must.length === 1 ? 'this' : 'these'} first:\n${lines.join('\n')}\nIf the person really does want this, say so in your reply and stop.` }
   }
-  const shown = top(left), told = shown.map(f => f.id).join()
+  const shown = top(left), told = shown.map(f => f.id).join(), waiting = asking(root, id)
+  // A question asked in the reply is still open when the agent stops.
+  if (waiting) tell(root, id, tool, { state: 'asking', text: `It wants to ${waiting.door.act}`, count: 1 })
+  else if (shown.length) tell(root, id, tool, { state: 'sticks', text: shown[0]!.title, count: shown.length })
+  else clear(root, id)
   if (!shown.length || told === m.told) return null
   saveState(root, s => { (s.sessions[id] ??= {}).told = told })
   return { systemMessage: `${shown.length} ${shown.length === 1 ? 'thing sticks' : 'things stick'} out in this change. Run stickout to see ${shown.length === 1 ? 'it' : 'them'}.` }
@@ -249,12 +258,14 @@ export async function hook(tool: string): Promise<void> {
     if (!root || !id || !inside(root, input.cwd ?? root)) return
     const t: Tool = tool === 'codex' ? 'codex' : 'claude'
     let out: Json | null = null
-    if (input.hook_event_name === 'UserPromptSubmit') prompted(root, input, id)
-    else if (input.hook_event_name === 'PreToolUse') out = before(t, root, input, id)
-    else if (input.hook_event_name === 'PostToolUse') saveState(root, s => {
+    if (input.hook_event_name === 'UserPromptSubmit') { tell(root, id, t, { state: 'working', prompted: Date.now() }); prompted(root, input, id) }
+    else if (input.hook_event_name === 'PreToolUse') {
+      out = before(t, root, input, id)
+      if (!out) tell(root, id, t, input.tool_name === 'AskUserQuestion' ? { state: 'asking', text: String(input.tool_input?.questions?.[0]?.question ?? ''), count: 1 } : { state: 'working' })
+    } else if (input.hook_event_name === 'PostToolUse') { tell(root, id, t, { state: 'working' }); saveState(root, s => {
       const m = (s.sessions[id] ??= {})
       for (const a of answersOf(input.tool_input, input.tool_response)) { answer(m, a.question, a.answer); m.prompts = [...(m.prompts ?? []), meant(a.question, a.answer)].filter(Boolean) }
-    })
+    }) }
     else if (input.hook_event_name === 'Stop') out = finished(t, root, input, id)
     if (out) process.stdout.write(JSON.stringify(out))
   } catch (e) {

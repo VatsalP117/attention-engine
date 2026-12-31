@@ -12,6 +12,7 @@
 - [x] Independent review, findings fixed
 - [x] README for users
 - [x] Mutation testing: `stickout --try-tests`
+- [x] Menu bar app for macOS: `stickout menu`
 - [x] Work that was not the agent's is left out where that is certain
 
 ## What was checked

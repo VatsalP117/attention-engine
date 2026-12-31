@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync
 import { dirname, join } from 'node:path'
 import type { Picked } from './change.ts'
 import { detectAll, top } from './detect/index.ts'
+import { settle } from './desk.ts'
 import { undoRun } from './diff.ts'
 import { tryGit } from './git.ts'
 import { addRule, allow, disallow, dropRule, makeRule, readBook, recordAsked, settledBy } from './rules.ts'
@@ -131,7 +132,13 @@ export class Review {
       for (const u of undo.reverse()) u()
       return true
     })
+    this.tellDesk()
     return { ok: true, did, label, note }
+  }
+
+  private tellDesk() {
+    const done = new Set(this.choices().map(x => x.id))
+    settle(this.picked.change.root, this.key, this.shown.filter(f => !done.has(f.id)))
   }
 
   undo(id: string): Result {
@@ -139,6 +146,7 @@ export class Review {
     if (!u) return { ok: false }
     if (!u()) return { ok: false, note: 'That file has changed since, so it was left as it is.' }
     this.undoable.delete(id)
+    this.tellDesk()
     return { ok: true }
   }
 

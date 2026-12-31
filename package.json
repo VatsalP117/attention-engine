@@ -1,0 +1,31 @@
+{
+  "name": "stickout",
+  "version": "0.1.0",
+  "description": "See what sticks out after a coding agent finishes.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "stickout": "dist/stickout.mjs"
+  },
+  "files": [
+    "dist",
+    "src/ui/OFL-FunnelDisplay.txt",
+    "src/ui/OFL-GeistMono.txt"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "types": "tsc --noEmit",
+    "prepare": "node build.mjs",
+    "test": "npm run build --silent && node --test test/*.test.ts",
+    "check": "npm run types && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

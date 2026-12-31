@@ -1,37 +1,102 @@
-# Attention engine (working title)
+# Stickout
 
-A tool that protects the developer's attention while coding agents work. The product name is not decided. "Attention engine" comes from the research doc and is only a placeholder.
+See what sticks out after a coding agent finishes.
 
-Nothing here is a working product yet. This repo holds the plan, a concept film and a clickable mockup.
+A coding agent can change thousands of lines in one go. Most of them are what you asked for. Stickout reads the whole change, lays the ordinary lines flat, and shows you the few that need you: a deleted test, a dropped column, a permission check that is gone.
 
-## What is here
+![The review page. A row of short lines, one for each changed line, with four standing tall. A red ball rests on the current one.](docs/images/review.png)
 
-- `docs/research-and-product-plan.md`: the research, the three bets (Surprise, Tapeout, Silence), how they fit together, and the open questions.
-- `film/launch-film-small.mp4`: the 33 second concept launch film. `film/source/README.md` explains how to render it again.
-- `prototype/prototype.html`: the clickable mockup. Open it in any browser.
-- `prototype/walkthrough.mp4`: a 31 second recording of the mockup.
+## Try it
 
-`film/launch-film.mp4` is the 105 MB best quality version. It is ignored by Git because GitHub rejects files over 100 MB, so a fresh clone will not have it.
+You need Node 20 or newer and a git repository. Stickout is not on npm yet, so build it once:
 
-## The concept in the mockup
+```sh
+git clone https://github.com/VatsalP117/attention-engine stickout
+cd stickout
+npm install && npm run build && npm link
+```
 
-There is one red ball, and it sits on the one thing that needs you. When nothing needs you, it disappears.
+Then go to any project an agent has worked on:
 
-1. **Sketch:** a photo of a paper sketch becomes rules the agents cannot break.
-2. **Quiet:** a small ring in the menu bar. Agents that drift are sent back without a notification.
-3. **Ask:** one question at a time, showing which answer cannot be undone.
-4. **Review:** expected changes lie flat and only the surprises stand up. Each fix can be locked.
-5. **Receipt:** agent time and human time, drawn to scale, for the pull request.
+```sh
+stickout
+```
 
-All numbers and examples in the film and the mockup are made up.
+It finds your latest Claude Code or Codex session in that project, compares the files with how they were before it, and opens a page on your computer. You see one thing at a time, seven at most. For each one you either undo it or keep it. If it cannot be undone automatically, Stickout writes the message to paste to your agent.
 
-## Still open
+`stickout main` looks at everything since `main` instead.
 
-- The product name.
-- The three questions at the end of the research doc: which bet to start with, what kind of software to focus on first, and open source or commercial.
-- Suggested first screen to build: Review. This is a suggestion, not a decision.
-- Before publishing the film: run a proper photosensitivity check. An automatic check flagged the gate tunnel at 25 to 28 seconds, and brief spots at the opening, around 8 to 9 seconds and at some cuts.
+## Make agents ask first
 
-## Change the mockup
+```sh
+stickout on
+```
 
-Edit `prototype/source/concept.src.html`, then run `python3 build.py` from `prototype/source`. `shots.py` takes screenshots and `walk.py` records the walkthrough. Both need Playwright and Chrome.
+You keep prompting the way you do now. If the agent is about to do something that cannot be undone, such as dropping a column or overwriting pushed history, and you did not ask for it, it is stopped and has to ask you. It may not recommend an answer. Your answer opens that one door and no other.
+
+Before the agent finishes, Stickout checks the whole change once more, because agents can also edit files in ways the first check does not see.
+
+Codex needs your permission once. Open Codex in the project and approve the hooks with `/hooks`. `stickout off` removes everything `on` added.
+
+## Never again
+
+Tick the box under something that sticks out and it becomes a rule. A rule is a check that runs in code, not a line in a prompt that an agent may forget. Stickout first tries the rule on the change that caused it, and only keeps it if it catches it.
+
+Rules are saved in `.stickout/rules.json`. Commit that file, then run the check in your pipeline to hold every change to them. Until Stickout is on npm, the job has to build it first, the same way as above:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: stickout check
+```
+
+If something breaks a rule and you want it anyway, accept it on the review page. That is written to the same file, so your team can see it.
+
+## All commands
+
+| Command | What it does |
+| --- | --- |
+| `stickout` | Review the latest change |
+| `stickout <branch or commit>` | Review everything since then |
+| `stickout --print` | Print the list here and do not open a page |
+| `stickout --second-reader` | Also have Claude look for decisions the agent made without asking |
+| `stickout on`, `stickout off` | Make agents ask before anything that cannot be undone |
+| `stickout rules` | List your rules, or remove one |
+| `stickout check` | Fail when a change breaks a rule |
+| `stickout receipt` | Print what was decided, ready for a pull request |
+| `stickout audit` | Look back over past sessions in this project |
+
+## What it looks for
+
+- Tests that were deleted, skipped or made easier to pass
+- Type errors, lint warnings and exceptions that were hidden instead of fixed
+- Pipeline steps that were removed or can no longer fail
+- Data that would be lost, and rows deleted for good where the project normally marks them as deleted
+- Permission checks that are gone, and security settings that were loosened
+- Secrets in the code, which are masked everywhere Stickout shows them
+- New packages, imports that point at nothing, and copies of code you already have
+- Billing, sign-in, deployment and pipeline files you did not mention
+- Commands that cannot be undone
+
+It reads your prompt too. If you asked for it, it does not stick out.
+
+It works best on TypeScript, JavaScript, Python, Go and SQL.
+
+## What it does not do
+
+**It does not tell you that code is correct or safe.** It looks for known patterns. When it finds none, it says that nothing stood out, and that is all it means.
+
+It stays on your computer. There is no account and nothing is sent anywhere. The one exception is `--second-reader`, which sends the change to Claude through your own Claude Code login, with secrets masked. A finding from it is thrown away unless the code it quotes is really in the change.
+
+If Stickout itself breaks, your agent carries on as if it were not there.
+
+The time on a receipt is only what was measured: answering questions, counted up to five minutes each, and looking at the review page. It does not guess how long you spent thinking.
+
+## Working on Stickout
+
+`npm run check` checks types, builds and runs the tests. `docs/build-log.md` has the state of the build, and `docs/research-and-product-plan.md` has the research and the decisions. `film/` and `prototype/` hold the early concept, including a paper sketch step that was dropped.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The two fonts on the review page, Funnel Display and Geist Mono, are under the SIL Open Font License. Their licences are in `src/ui`.

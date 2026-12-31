@@ -1,12 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Review } from '../src/review.ts'
 import { pickChange } from '../src/change.ts'
 import { receipt } from '../src/receipt.ts'
-import { change, put, repo, run } from './repo.ts'
+import { change, put, repo, run, temp } from './repo.ts'
 
 process.env.CLAUDE_CONFIG_DIR = process.env.CODEX_HOME = '/nonexistent'
 const TEST = "test('adds', () => {\n  expect(1).toBe(1)\n})\ntest('subtracts', () => {\n  expect(2).toBe(2)\n})\n"
@@ -58,7 +57,7 @@ test('a file someone wrote since is not overwritten, and later edits survive und
   assert.equal(two.r.undo(id).ok, false); assert.equal(text(two.root, 'a.test.ts'), TEST + '// mine\n')
 })
 test('links are never written through', () => {
-  const out = join(mkdtempSync(join(tmpdir(), 'stickout-out-')), 'precious'); writeFileSync(out, 'PRECIOUS')
+  const out = join(temp('stickout-out-'), 'precious'); writeFileSync(out, 'PRECIOUS')
   const one = deleted(); symlinkSync(out, join(one.root, 'a.test.ts'))
   one.r.choose(one.r.shown[0]!.id, true, false); assert.equal(readFileSync(out, 'utf8'), 'PRECIOUS')
 })

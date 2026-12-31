@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -24,7 +24,12 @@ export function snapshot(root: string): string {
   const index = join(dir, 'index')
   try {
     const real = resolve(root, git(root, ['rev-parse', '--git-path', 'index']).trim())
-    if (existsSync(real)) copyFileSync(real, index)
+    if (existsSync(real)) {
+      copyFileSync(real, index)
+      // Git looks again at files as new as its index. A copy that seems newer would hide an edit made in the same instant.
+      const at = Math.floor(statSync(real).mtimeMs / 1000)
+      utimesSync(index, at, at)
+    }
     try { git(root, ['add', '-A', '--ignore-errors', '.'], { GIT_INDEX_FILE: index }) } catch {
       // One path git cannot read, such as an empty repository inside this one, must not spoil the rest.
       const env = { GIT_INDEX_FILE: index }, paths = git(root, ['ls-files', '-o', '--exclude-standard', '-z'], env).split('\0').filter(p => p && !p.endsWith('/'))

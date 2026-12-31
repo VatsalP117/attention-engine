@@ -11,7 +11,8 @@ import { receipt } from './receipt.ts'
 import { Review } from './review.ts'
 import { dropRule, readBook } from './rules.ts'
 import { serve } from './server.ts'
-import { load } from './state.ts'
+import { change as saveState, load } from './state.ts'
+import { tryTests } from './trial.ts'
 
 const HELP = `
 ${bold('stickout')}              see what sticks out in the latest change
@@ -25,6 +26,8 @@ ${bold('stickout receipt')}      print what was decided, for a pull request
 ${bold('stickout audit')}        look back over past agent sessions here
 
   --second-reader   also have Claude read the change, using your own login
+  --try-tests       also put small mistakes into a copy of the new code, and see if your tests notice
+  --test-command    how to run your tests, when --try-tests cannot tell
   --print           print here and do not open a browser
   --base <ref>      where the change starts, for check and receipt
 `
@@ -43,7 +46,7 @@ async function main() {
     allowPositionals: true,
     options: {
       help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' }, print: { type: 'boolean' }, base: { type: 'string' },
-      'second-reader': { type: 'boolean' }, port: { type: 'string' }, 'no-open': { type: 'boolean' }, all: { type: 'boolean' },
+      'second-reader': { type: 'boolean' }, 'try-tests': { type: 'boolean' }, 'test-command': { type: 'string' }, port: { type: 'string' }, 'no-open': { type: 'boolean' }, all: { type: 'boolean' },
     },
   })
   const [cmd = '', ...rest] = positionals
@@ -71,6 +74,11 @@ async function main() {
 
   const picked = pick(cmd || opt.base)
   const extra = opt['second-reader'] ? await readMore(picked.change, say) : []
+  if (opt['try-tests'] || opt['test-command']) {
+    const { findings, score } = await tryTests(picked.change, { command: opt['test-command'], say, progress: process.stdout.isTTY ? s => { process.stdout.write(`\r\x1b[2K${dim(s)}`) } : undefined })
+    extra.push(...findings)
+    if (score) saveState(root, s => { s.scores[picked.change.session?.id ?? picked.change.base] = score })
+  }
   const review = new Review(picked, extra)
   const lines = picked.change.files.reduce((n, f) => n + f.added + f.removed, 0)
   if (opt.print || (!process.stdout.isTTY && !opt['no-open'])) return say(listFindings(review.shown, lines, picked, review.more))

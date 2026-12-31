@@ -6,6 +6,7 @@ import { parseDiff } from './diff.ts'
 import { commitBefore, EMPTY_TREE, fallbackBase, fileAt, git, rawDiff, snapshot, tryGit } from './git.ts'
 import { sessions } from './sessions.ts'
 import type { FileDiff, Session } from './types.ts'
+import { onlyTheirs, type Known } from './whose.ts'
 
 /** Everything a check may look at. */
 export type Change = {
@@ -84,11 +85,11 @@ export const stateDir = (root: string) => resolve(root, git(root, ['rev-parse', 
 export type Start = { base?: string; head?: string; at?: number }
 
 /** Where a session's own work begins. After a pull or a switch of branch, older commits by others are not its work. */
-export function startOf(root: string, m: Start | undefined, began: number): { base: string; exact: boolean } {
+export function startOf(root: string, m: Start | undefined, began: number): Known {
   const older = commitBefore(root, m?.at ?? began) ?? EMPTY_TREE
   if (!m?.base || tryGit(root, ['cat-file', '-e', m.base]) === null) return { base: older, exact: false }
   const moved = m.head && older !== EMPTY_TREE && tryGit(root, ['merge-base', '--is-ancestor', older, m.head]) === null
-  return moved ? { base: older, exact: false } : { base: m.base, exact: true }
+  return moved ? { base: older, exact: false } : { base: m.base, exact: true, head: m.head }
 }
 
 export type Picked = { change: Change; since: string }
@@ -109,10 +110,10 @@ export function pickChange(root: string, ref?: string, recorded?: (id: string) =
   let tried = 0
   for (const s of sessions(root)) {
     if (++tried > 6) break
-    const known = startOf(root, recorded?.(s.id), s.start), base = known.base
+    const known = startOf(root, recorded?.(s.id), s.start), { base, left } = onlyTheirs(root, known, now, s)
     if (tryGit(root, ['diff', '--quiet', base, now]) !== null) continue
     if (!s.edited.length && !s.commands.length) continue
-    return { change: { ...makeChange(root, base, now, s), exact: known.exact }, since: `since you asked ${s.tool === 'claude' ? 'Claude' : 'Codex'}, ${ago(s.start)}` }
+    return { change: { ...makeChange(root, base, now, s), exact: known.exact }, since: `since you asked ${s.tool === 'claude' ? 'Claude' : 'Codex'}, ${ago(s.start)}${left ? `, leaving out ${left === 1 ? 'one file' : `${left} files`} it did not change` : ''}` }
   }
   const base = fallbackBase(root)
   return { change: makeChange(root, base, now), since: base === EMPTY_TREE ? 'in this repository' : `since ${git(root, ['log', '-1', '--format=%h', base]).trim()}` }

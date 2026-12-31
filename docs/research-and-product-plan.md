@@ -203,4 +203,4 @@ flowchart LR
 
 ### Not in the first version
 
-Full mutation testing, a menu bar app, Slack and mobile cards, and team features. Mutation testing is the strongest of these and should come next, because it checks whether the tests would notice a real bug.
+A menu bar app, Slack and mobile cards, and team features. Mutation testing was on this list and came next, as `stickout --try-tests`. It does not block anything: it reports up to four gaps, and a person decides.

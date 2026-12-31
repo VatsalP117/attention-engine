@@ -53,6 +53,22 @@ Rules are saved in `.stickout/rules.json`. Commit that file, then run the check 
 
 If something breaks a rule and you want it anyway, accept it on the review page. That is written to the same file, so your team can see it.
 
+## Would your tests notice?
+
+```sh
+stickout --try-tests
+```
+
+Passing tests only help if they would fail when something is wrong. This puts small mistakes into the new code, one at a time: a check switched off, a limit off by one, a call left out. Then it runs your tests on each. If they still pass, that spot shows up in the review, and your agent can be asked for the missing test.
+
+It works on a copy in a temporary folder, so your files are not touched. Your tests do run for real, up to about 60 times, so do not use this if they change something outside the project, such as a shared database. It tries at most 30 mistakes and starts no new one after five minutes. Now and then a mistake changes nothing that matters. Keep the code as it is then.
+
+It knows `npm test` and its relatives, `pytest` and `go test`. For anything else, or to run only the fast tests:
+
+```sh
+stickout --try-tests --test-command "npx vitest run src/billing"
+```
+
 ## All commands
 
 | Command | What it does |
@@ -61,6 +77,7 @@ If something breaks a rule and you want it anyway, accept it on the review page.
 | `stickout <branch or commit>` | Review everything since then |
 | `stickout --print` | Print the list here and do not open a page |
 | `stickout --second-reader` | Also have Claude look for decisions the agent made without asking |
+| `stickout --try-tests` | Also check whether your tests would notice a mistake in the new code |
 | `stickout on`, `stickout off` | Make agents ask before anything that cannot be undone |
 | `stickout rules` | List your rules, or remove one |
 | `stickout check` | Fail when a change breaks a rule |

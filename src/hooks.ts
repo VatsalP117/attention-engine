@@ -13,6 +13,7 @@ import { answersOf, inside, ownWords, readClaude, readCodex } from './sessions.t
 import { parseShell } from './shell.ts'
 import { change as saveState, load, write, type Memory } from './state.ts'
 import type { Finding } from './types.ts'
+import { onlyTheirs } from './whose.ts'
 
 type Json = Record<string, any>
 type Tool = 'claude' | 'codex'
@@ -214,7 +215,7 @@ function finished(tool: Tool, root: string, input: Json, id: string): Json | nul
   if (!m?.base) return null
   const session = (input.transcript_path && existsSync(input.transcript_path) ? (tool === 'claude' ? readClaude : readCodex)(input.transcript_path) : null)
     ?? { id, tool, file: '', cwd: root, start: 0, end: 0, prompts: [], commands: [], edited: [], questions: [], agentMs: 0 }
-  const c = makeChange(root, startOf(root, m, session.start).base, snapshot(root), session, m.prompts)
+  const now = snapshot(root), c = makeChange(root, onlyTheirs(root, startOf(root, m, session.start), now, session).base, now, session, m.prompts)
   if (!c.files.length && !session.commands.length) return null
   const all = detectAll(c)
   recordAsked(c, all)

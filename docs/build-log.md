@@ -11,6 +11,8 @@
 - [x] Tried on real repositories, false alarms fixed
 - [x] Independent review, findings fixed
 - [x] README for users
+- [x] Mutation testing: `stickout --try-tests`
+- [x] Work that was not the agent's is left out where that is certain
 
 ## What was checked
 
@@ -18,6 +20,8 @@
 - **Claude Code 2.1.358, live:** a hook's deny holds under `bypassPermissions`. The answers to AskUserQuestion arrive in `tool_response.answers`, by question. An agent was stopped before a column drop, asked without recommending, and followed both a "Keep" and a "Drop".
 - **Codex 0.180, against a fake model server:** its session files are read correctly and it obeys the deny.
 - **Independent review:** 20 defects, all reproduced, all fixed, with tests for most of them.
+
+- **Mutation testing, on real projects:** ufo (vitest), semver (tap), itsdangerous (pytest) and cobra (go test), and small projects with jest, `node --test`, an editable Python install and npm, pnpm, yarn and bun workspaces. Nothing in them was changed, and stopping it halfway leaves nothing behind.
 
 ## Not checked yet
 
@@ -27,11 +31,12 @@
 
 ## Known limits
 
-- Without `stickout on`, the starting point is the last commit before the session. Work of your own that was not committed then is counted as the agent's.
-- After a pull, commits by others that are newer than the session are counted as the agent's.
+- Without `stickout on`, the starting point is the last commit before the session. Your own earlier edits are left out when the file has not been written since the session began. A file you both worked on is counted as the agent's in full.
+- Commits by others that came in during the session are left out, unless someone here changed the same files. This needs `user.email` to be set in git.
+- `--try-tests` knows a few kinds of mistake, one line at a time, in TypeScript, JavaScript, Python and Go. Some make no real difference, and it cannot tell.
+- `--try-tests` does not catch a mistake that is hidden because the tests run on built files that `npm test` does not build again.
 - The audit can only look back at work that was committed.
 
 ## Next
 
 - Publish to npm. The licence is MIT. The package is still marked private so it cannot be published by accident.
-- Mutation testing, as the plan says.

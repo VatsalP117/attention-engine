@@ -1,13 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { put, repo, run } from './repo.ts'
+import { put, repo, run, temp } from './repo.ts'
 
 const BIN = resolve('dist/stickout.mjs')
-const home = mkdtempSync(join(tmpdir(), 'stickout-home-'))
+const home = temp('stickout-home-')
 const env = { ...process.env, STICKOUT_HOME: home, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'), NO_COLOR: '1', STICKOUT_DEBUG: '1', GITHUB_BASE_REF: '' }
 const cli = (root: string, ...args: string[]) => { const r = spawnSync(process.execPath, [BIN, ...args], { cwd: root, encoding: 'utf8', env: { ...env, STICKOUT_DEBUG: '' } }); return { out: r.stdout + r.stderr, code: r.status } }
 const fire = (root: string, event: string, more: object = {}, tool = 'claude') => {

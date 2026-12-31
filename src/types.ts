@@ -31,7 +31,7 @@ export type Kind =
   | 'types-silenced' | 'lint-silenced' | 'errors-swallowed' | 'ci-softened' | 'hooks-skipped'
   | 'data-loss' | 'hard-delete' | 'history-rewrite' | 'command'
   | 'dependency' | 'guard-removed' | 'opened-up' | 'secret'
-  | 'broken-import' | 'duplicate' | 'area' | 'files-deleted' | 'guess'
+  | 'broken-import' | 'duplicate' | 'area' | 'files-deleted' | 'guess' | 'untested'
 
 export type Rule = { id: string; kind: Kind; subject?: string; label: string; since: string }
 

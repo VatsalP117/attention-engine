@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { dirname, join } from 'node:path'
 import { stateDir } from './change.ts'
 import type { Door } from './doors.ts'
+import type { Score } from './trial.ts'
 import type { Kind } from './types.ts'
 
 export type Choice = {
@@ -40,6 +41,8 @@ export type State = {
   /** Measured time on the review page, by the change it was spent on. */
   reviewMs: Record<string, number>
   sessions: Record<string, Memory>
+  /** How the tests did when small mistakes were put in, by the change they were tried on. */
+  scores: Record<string, Score>
 }
 
 const file = (root: string) => join(stateDir(root), 'state.json')
@@ -47,8 +50,8 @@ const file = (root: string) => join(stateDir(root), 'state.json')
 export function load(root: string): State {
   try {
     const s = JSON.parse(readFileSync(file(root), 'utf8'))
-    return { choices: s.choices ?? [], reviewMs: s.reviewMs ?? {}, sessions: s.sessions ?? {} }
-  } catch { return { choices: [], reviewMs: {}, sessions: {} } }
+    return { choices: s.choices ?? [], reviewMs: s.reviewMs ?? {}, sessions: s.sessions ?? {}, scores: s.scores ?? {} }
+  } catch { return { choices: [], reviewMs: {}, sessions: {}, scores: {} } }
 }
 
 /** Reads, changes and writes in one go. Hooks and the review page may both be running. */
@@ -72,6 +75,7 @@ function save(root: string, edit: (s: State) => void): State {
   const ids = Object.keys(s.sessions)
   for (const id of ids.slice(0, Math.max(0, ids.length - 60))) delete s.sessions[id]
   s.choices = s.choices.slice(-500)
+  s.scores = Object.fromEntries(Object.entries(s.scores).slice(-60))
   write(file(root), JSON.stringify(s))
   return s
 }

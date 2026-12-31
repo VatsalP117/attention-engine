@@ -6,6 +6,11 @@ import { makeChange, type Change } from '../src/change.ts'
 import { snapshot } from '../src/git.ts'
 import type { Session } from '../src/types.ts'
 
+const made: string[] = []
+process.on('exit', () => { for (const d of made) rmSync(d, { recursive: true, force: true }) })
+/** A temporary folder that goes away when the tests end. */
+export const temp = (name: string) => { const d = mkdtempSync(join(tmpdir(), name)); made.push(d); return d }
+
 export type Files = Record<string, string | null>
 
 export const put = (root: string, files: Files) => {
@@ -18,7 +23,7 @@ export const put = (root: string, files: Files) => {
 export const run = (root: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8', stdio: 'pipe' })
 
 export function repo(before: Files): string {
-  const root = mkdtempSync(join(tmpdir(), 'stickout-repo-'))
+  const root = temp('stickout-repo-')
   run(root, 'init', '-q', '-b', 'main')
   put(root, { 'README.md': 'hi\n', ...before })
   run(root, 'add', '-A'); run(root, 'commit', '-qm', 'start')

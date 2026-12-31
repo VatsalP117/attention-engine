@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ownWords, readClaude, readCodex } from '../src/sessions.ts'
+import { temp } from './repo.ts'
 
 const write = (rows: unknown[]) => {
-  const file = join(mkdtempSync(join(tmpdir(), 'stickout-test-')), 's.jsonl')
+  const file = join(temp('stickout-test-'), 's.jsonl')
   writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n'))
   return file
 }

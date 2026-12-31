@@ -5,6 +5,7 @@ import { bold, dim, red } from './print.ts'
 import { span } from './receipt.ts'
 import { sessions } from './sessions.ts'
 import { load } from './state.ts'
+import { onlyTheirs } from './whose.ts'
 
 const MOST = 12
 
@@ -15,9 +16,10 @@ export function audit(root: string): string {
   for (const s of sessions(root)) {
     if (seen >= MOST) break
     seen++; asked += s.questions.length; prompts += s.prompts.length; agent += s.agentMs
-    const base = startOf(root, state.sessions[s.id], s.start).base
+    const known = startOf(root, state.sessions[s.id], s.start)
     // Commits made up to a few minutes after the last message still belong to it.
-    const end = commitBefore(root, s.end + 5 * 60_000) ?? base
+    const end = commitBefore(root, s.end + 5 * 60_000) ?? known.base
+    const { base } = onlyTheirs(root, known, end, s, end)
     const c = makeChange(root, base, end, s)
     if (s.edited.length && (tryGit(root, ['diff', '--quiet', base, end]) !== null)) unseen++
     const fs = top(detectAll(c))

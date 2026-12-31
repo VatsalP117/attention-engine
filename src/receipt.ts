@@ -2,6 +2,7 @@ import type { Picked } from './change.ts'
 import { agentName } from './review.ts'
 import { readBook } from './rules.ts'
 import { load } from './state.ts'
+import { nameOf } from './trial.ts'
 import type { Finding } from './types.ts'
 
 export const span = (ms: number) => {
@@ -34,6 +35,9 @@ export function receipt(p: Picked, key: string, shown: Finding[], more = 0): str
     for (const d of opened) if (!asked.some(q => q.answer === d.answer)) out.push(`- It wanted to ${cell(d.door.act)}. **${cell(d.answer!)}**`)
     out.push('')
   }
+  const score = state.scores[key]
+  // Only for exactly this change. After more work, the old result means nothing.
+  if (score && score.of === nameOf(c)) out.push(`**Tests tried:** they noticed ${score.noticed} of ${score.tried} small ${score.tried === 1 ? 'mistake' : 'mistakes'} put into the new code.`, '')
   const rules = readBook(c.root).rules
   if (rules.length) out.push(`**Rules in force:** ${rules.map(r => r.label.toLowerCase()).join('; ')}.`, '')
   if (open.length) out.push('**Not looked at yet**', '', ...open.map(f => `- ${cell(f.title)}`), '')

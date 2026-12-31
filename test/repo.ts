@@ -25,6 +25,7 @@ export const run = (root: string, ...args: string[]) => execFileSync('git', ['-c
 export function repo(before: Files): string {
   const root = temp('stickout-repo-')
   run(root, 'init', '-q', '-b', 'main')
+  run(root, 'config', 'core.autocrlf', 'false') // Git for Windows turns it on
   put(root, { 'README.md': 'hi\n', ...before })
   run(root, 'add', '-A'); run(root, 'commit', '-qm', 'start')
   return root

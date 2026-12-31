@@ -56,6 +56,8 @@ export function runs(file: FileDiff): Run[] {
 
 /** Undo one run in the current text of a file. Returns null if the file has moved on and the place cannot be found. */
 export function undoRun(text: string, file: FileDiff, at: { hunk: number; from: number; to: number }): string | null {
+  // Git may keep a file with plain line ends and write it to disk with Windows ones.
+  if (/\r\n/.test(text) && !/(^|[^\r])\n/.test(text) && !file.hunks[at.hunk]?.lines.some(l => l.text.endsWith('\r'))) return undoRun(text.replaceAll('\r\n', '\n'), file, at)?.replaceAll('\n', '\r\n') ?? null
   const h = file.hunks[at.hunk]
   if (!h) return null
   const now = text.split('\n')

@@ -2,7 +2,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { git, tryGit } from './git.ts'
-import { inside } from './sessions.ts'
+import { inside, real as realPath } from './sessions.ts'
 
 /** Made again by the tools that own them. An old copy of one could hide a change. */
 const CACHES = /^(__pycache__|\.next|\.nuxt|\.turbo|\.cache|\.vite|\.vite-temp|\.vitest|\.parcel-cache|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.nox|\.nyc_output|coverage|target|\.git|\.DS_Store)$/
@@ -28,7 +28,7 @@ function packages(root: string, copy: string, from: string, to: string) {
     const a = join(from, name), b = join(to, name)
     if (name.startsWith('@')) { packages(root, copy, a, b); continue }
     let real: string
-    try { real = realpathSync(a) } catch { continue }
+    try { real = realpathSync.native(a) } catch { continue }
     const path = relative(root, real)
     link(inside(root, real) && !/(^|[\\/])node_modules([\\/]|$)/.test(path) ? join(copy, path) : a, b)
   }
@@ -39,13 +39,15 @@ function packages(root: string, copy: string, from: string, to: string) {
  * altered code without the person's files or history ever being touched.
  */
 export function makeCopy(given: string, tree: string): { dir: string; scratch: string; remove: () => void } {
-  const root = realpathSync(given), dir = realpathSync(mkdtempSync(join(tmpdir(), 'stickout-copy-')))
+  const root = realPath(given), dir = realPath(mkdtempSync(join(tmpdir(), 'stickout-copy-')))
   // Where the tests put their temporary files. Not inside the copy, or they would seem to be part of it.
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'stickout-tmp-')))
+  const scratch = realPath(mkdtempSync(join(tmpdir(), 'stickout-tmp-')))
   const remove = () => { for (const d of [dir, scratch]) try { rmSync(d, { recursive: true, force: true, maxRetries: 3 }) } catch { /* the system clears it later */ } }
   try {
     const format = tryGit(root, ['rev-parse', '--show-object-format'])?.trim()
     git(dir, ['init', '-q', '--template=', ...(format ? [`--object-format=${format}`] : [])])
+    // Line endings must come out the way they are in the project.
+    for (const key of ['core.autocrlf', 'core.eol']) { const v = tryGit(root, ['config', key])?.trim(); if (v) git(dir, ['config', key, v]) }
     // Borrow the files already stored in the real repository instead of copying them.
     const objects = resolve(root, git(root, ['rev-parse', '--git-path', 'objects']).trim())
     mkdirSync(join(dir, '.git/objects/info'), { recursive: true })

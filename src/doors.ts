@@ -1,6 +1,6 @@
 import { actsOn, Brief, REMOVE } from './brief.ts'
 import { isTest } from './lang.ts'
-import { parseShell, type Cmd } from './shell.ts'
+import { parseShell, slashed, type Cmd } from './shell.ts'
 import type { Kind } from './types.ts'
 
 /** Something that cannot be taken back once it has happened. */
@@ -151,7 +151,7 @@ function doorsInCmd(c: Cmd, at: Place): Door[] {
     return []
   }
   if (bin === 'rm' && flag(w, '[rR]', '--recursive')) {
-    const far = sub.map(t => at.dir && !/^[/~$]/.test(t) ? `${at.dir}/${t}` : t).filter(t => /^(\.\/?$|\/|~|\.\.|\$\{?\w+\}?\/?\*?$|\.git\/?$|\*$)/.test(t) && !/^\/(tmp|var\/tmp|private\/tmp|var\/folders)\/./.test(t) && !/^\$\{?(TMP|TMPDIR|tmp|WORK|work|dir|DIR|d|D|T|t|S|SCRATCH|scratch)\w*\}?/.test(t) && !/(node_modules|\/dist|\/build|\.next|__pycache__|\.cache|\/coverage)\/?$/.test(t)
+    const far = sub.map(slashed).map(t => at.dir && !/^[/~$]/.test(t) ? `${at.dir}/${t}` : t).filter(t => /^(\.\/?$|\/|~|\.\.|\$\{?\w+\}?\/?\*?$|\.git\/?$|\*$)/.test(t) && !/^\/(tmp|var\/tmp|private\/tmp|var\/folders)\/./.test(t) && !/\/appdata\/local\/temp\/./i.test(t) && !/^\$\{?(TMP|TMPDIR|tmp|WORK|work|dir|DIR|d|D|T|t|S|SCRATCH|scratch)\w*\}?/.test(t) && !/(node_modules|\/dist|\/build|\.next|__pycache__|\.cache|\/coverage)\/?$/.test(t)
       && !(at.root && t.startsWith(at.root + '/') && !/\/\.git\/?$|\/\*?$/.test(t.slice(at.root.length))) && ![...at.made ?? []].some(m => tidy(t) === m || tidy(t).startsWith(m + '/')))
     if (far.length) return [command('data-loss', `rm -rf ${far[0]}`, `delete ${far.join(' and ')} for good`, `Delete ${far[0]}`, `Keep ${far[0]}`, 'It is gone from the disk once this runs.', s => far.every(f => s.includes(f.toLowerCase()) && REMOVE.test(s) || actsOn(s, REMOVE, f.split('/').filter(Boolean).pop() ?? f)), far.map(f => f.split('/').filter(Boolean).pop() ?? f))]
     return []
@@ -180,7 +180,7 @@ function doorsInCmd(c: Cmd, at: Place): Door[] {
 }
 
 export const doorsInCommand = (cmd: string, at: Place = {}): Door[] => {
-  const seen = new Set<string>(), here = { ...at, made: new Set([...at.made ?? [], ...foldersMade(cmd)]) }
+  const seen = new Set<string>(), here = { ...at, root: at.root && slashed(at.root), made: new Set([...at.made ?? [], ...foldersMade(cmd)]) }
   return parseShell(cmd).flatMap(c => {
     if (c.words[0] === 'cd' && c.words[1]) { const to = c.words[1]; here.dir = /^[/~$]/.test(to) || !here.dir ? tidy(to) : `${here.dir}/${tidy(to)}`; return [] }
     return doorsInCmd(c, here)

@@ -2,6 +2,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, isAbsolute } from 'node:path'
 import * as zlib from 'node:zlib'
+import { fromPowerShell } from './shell.ts'
 import type { Question, Session } from './types.ts'
 
 const CLAUDE = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects')
@@ -90,8 +91,8 @@ export function readClaude(file: string): Session | null {
         if (main) clock.work(at)
         for (const c of Array.isArray(content) ? content : []) {
           if (c?.type !== 'tool_use') continue
-          if (c.name === 'Bash' && c.input?.command) {
-            const command = { cmd: String(c.input.command), at }
+          if ((c.name === 'Bash' || c.name === 'PowerShell') && c.input?.command) {
+            const command = { cmd: c.name === 'Bash' ? String(c.input.command) : fromPowerShell(String(c.input.command)), at }
             s.commands.push(command); ran.set(c.id, command)
           }
           else if (c.input?.file_path && /^(Edit|Write|MultiEdit)$/.test(c.name)) s.edited.push(c.input.file_path)
@@ -146,7 +147,7 @@ export function readCodex(file: string): Session | null {
     else if (d.type === 'response_item') {
       if (p.type !== 'message' || p.role === 'assistant') clock.work(at)
       if (p.type === 'function_call' || p.type === 'custom_tool_call') {
-        const call = codexCall(p), commands = call.commands.map(cmd => ({ cmd, at }))
+        const call = codexCall(p), commands = call.commands.map(cmd => ({ cmd: process.platform === 'win32' ? fromPowerShell(cmd) : cmd, at }))
         s.commands.push(...commands); s.edited.push(...call.edited)
         ran.set(p.call_id, commands)
       } else if (/_output$/.test(p.type ?? '')) {
@@ -160,13 +161,16 @@ export function readCodex(file: string): Session | null {
   return s.id && s.prompts.length ? s : null
 }
 
+/** Windows does not tell capitals apart, and tools there spell the drive letter both ways. */
+const same = (s: string) => process.platform === 'win32' ? s.toLowerCase() : s
+
 type Found = { file: string; tool: Session['tool']; at: number }
 
 function claudeFiles(root?: string): Found[] {
   const base = CLAUDE()
   if (!existsSync(base)) return []
-  const slug = root?.replace(/[^a-zA-Z0-9]/g, '-')
-  return readdirSync(base).filter(d => !slug || d === slug || d.startsWith(slug + '-')).flatMap(d => {
+  const slug = root && same(root.replace(/[^a-zA-Z0-9]/g, '-'))
+  return readdirSync(base).filter(d => !slug || same(d) === slug || same(d).startsWith(slug + '-')).flatMap(d => {
     try {
       return readdirSync(join(base, d)).filter(f => f.endsWith('.jsonl')).map(f => {
         const file = join(base, d, f)
@@ -187,15 +191,16 @@ function codexFiles(root?: string): Found[] {
     (readdirSync(base, { recursive: true }) as string[]).filter(f => /\.jsonl(\.zst)?$/.test(f)).flatMap(f => {
       const file = join(base, f)
       try {
-        if (root && !firstBytes(file).includes(`"cwd":${JSON.stringify(root).slice(0, -1)}`)) return []
+        if (root && !same(firstBytes(file)).includes(same(`"cwd":${JSON.stringify(root).slice(0, -1)}`))) return []
         return [{ file, tool: 'codex' as const, at: statSync(file).mtimeMs }]
       } catch { return [] }
     }))
 }
 
 /** Where a folder really is, even when part of the way there does not exist yet. */
-function real(path: string): string {
-  try { return realpathSync(path) } catch { const up = dirname(path); return up === path ? path : join(real(up), basename(path)) }
+export function real(path: string): string {
+  // The native one also spells out the short names Windows has for folders, such as RUNNER~1.
+  try { return realpathSync.native(path) } catch { const up = dirname(path); return up === path ? path : join(real(up), basename(path)) }
 }
 /** A file's path in the repository. Git knows a project by its real place, but people and agents may reach it through a link. The file itself may be a link, and stays one. */
 export const pathIn = (root: string, path: string) => relative(real(root), join(real(dirname(path)), basename(path))).replaceAll('\\', '/')

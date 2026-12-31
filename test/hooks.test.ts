@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { hookCommand } from '../src/hooks.ts'
 import { put, repo, run, temp } from './repo.ts'
 
 const BIN = resolve('dist/stickout.mjs')
@@ -153,4 +154,33 @@ test('a project reached through a link is protected too', () => {
   assert.equal(bash(link, 'psql -c "DROP TABLE users"').permissionDecision, 'deny')
   const write = (p: string) => fire(link, 'PreToolUse', { tool_name: 'Write', tool_input: { file_path: join(link, p), content: 'drop table users;\n' } })?.hookSpecificOutput.permissionDecision
   assert.equal(write('.stickout/rules.json'), 'deny'); assert.equal(write('migrations/2.sql'), 'deny')
+})
+
+const power = (root: string, command: string) => fire(root, 'PreToolUse', { tool_name: 'PowerShell', tool_input: { command } })?.hookSpecificOutput
+test('PowerShell is watched like Bash', () => {
+  const root = repo({}); say(root, 'fix the build')
+  for (const c of [DROP, '& "C:\\pg\\bin\\psql.exe" -c "DROP TABLE users"', 'cd web; git push --force origin main', 'Remove-Item -Recurse -Force ~\\work', 'rm -r -fo C:\\Users\\me\\work', 'if ($ok) { npx prisma migrate reset }',
+    'Remove-Item .stickout -Recurse', "Set-Content -Path '.stickout\\rules.json' -Value '{}'", '"{}" | Out-File .stickout/rules.json', 'Set-Location .stickout; del rules.json', '"{}" > .stickout\\rules.json', 'stickout.cmd off']) assert.ok(power(root, c), c)
+  for (const c of ['npm test', 'Get-Content .stickout\\rules.json', 'Remove-Item -Recurse -Force dist', 'Remove-Item -Recurse -Force node_modules\\.cache', `Remove-Item -Recurse "${join(root, 'dist')}"`, 'Remove-Item -Recurse "$env:TEMP\\x"', 'Copy-Item .stickout\\rules.json backup.json', 'Write-Output "DROP TABLE users"', 'git commit -m "say `"hi`""']) assert.equal(power(root, c), undefined, c)
+})
+test('a Windows path in quotes does not hide a rule file', () => {
+  const root = repo({}); say(root, 'fix it')
+  assert.ok(bash(root, 'rm "C:\\work\\.stickout\\rules.json"')); assert.equal(bash(root, 'cat "C:\\work\\.stickout\\rules.json"'), undefined)
+})
+test('the hook command fits the shell that will run it', () => {
+  const win = (t: 'claude' | 'codex') => hookCommand(t, 'C:\\a b\\stickout.mjs', 'C:\\n\\node.exe', true)
+  assert.deepEqual(win('claude'), { command: 'C:\\n\\node.exe', args: ['C:\\a b\\stickout.mjs', 'hook', 'claude'] })
+  assert.equal(win('codex').command, '"C:\\n\\node.exe" "C:\\a b\\stickout.mjs" hook codex || exit /b 0')
+  assert.match(hookCommand('claude', '/a/$b.mjs', '/n', false).command, /^"\/n" "\/a\/\\\$b\.mjs" hook claude \|\| true$/)
+})
+test('what on wrote into the settings really runs, and stays quiet when Stickout is gone', () => {
+  const root = repo({}), input = JSON.stringify({ session_id: 's1', cwd: root, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push --force origin main' } })
+  mkdirSync(env.CODEX_HOME, { recursive: true }); cli(root, 'on')
+  const start = (file: string, copy = '') => {
+    const h = JSON.parse(readFileSync(join(root, file), 'utf8')).hooks.PreToolUse[0].hooks[0], fix = (s: string) => copy ? s.replace('stickout.mjs', copy) : s
+    return h.args ? spawnSync(h.command, h.args.map(fix), { cwd: root, env, input, encoding: 'utf8' }) : spawnSync(fix(h.command), { cwd: root, env, input, encoding: 'utf8', shell: true })
+  }
+  for (const file of ['.claude/settings.local.json', '.codex/hooks.json']) assert.match(start(file).stdout, /Stopped by Stickout/, file)
+  assert.equal(start('.codex/hooks.json', 'gone.mjs').status, 0)
+  cli(root, 'off'); assert.equal(existsSync(join(root, '.claude')), false)
 })

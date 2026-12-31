@@ -47,4 +47,4 @@
 
 ## Next
 
-- Publish to npm. The licence is MIT. The package is still marked private so it cannot be published by accident.
+- Announce it, after a few days of use on real projects.

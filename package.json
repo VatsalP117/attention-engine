@@ -4,7 +4,13 @@
   "description": "See what sticks out after a coding agent finishes.",
   "license": "MIT",
   "type": "module",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VatsalP117/attention-engine.git"
+  },
+  "homepage": "https://github.com/VatsalP117/attention-engine#readme",
+  "bugs": "https://github.com/VatsalP117/attention-engine/issues",
+  "keywords": ["coding-agent", "claude-code", "codex", "code-review", "cli", "hooks"],
   "bin": {
     "stickout": "dist/stickout.mjs"
   },
@@ -20,6 +26,7 @@
     "build": "node build.mjs",
     "types": "tsc --noEmit",
     "prepare": "node build.mjs",
+    "prepublishOnly": "npm run check",
     "test": "npm run build --silent && node --test test/*.test.ts",
     "check": "npm run types && npm test"
   },

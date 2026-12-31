@@ -4,25 +4,19 @@ See what sticks out after a coding agent finishes.
 
 A coding agent can change thousands of lines in one go. Most of them are what you asked for. Stickout reads the whole change, lays the ordinary lines flat, and shows you the few that need you: a deleted test, a dropped column, a permission check that is gone.
 
-![The review page. A row of short lines, one for each changed line, with four standing tall. A red ball rests on the current one.](docs/images/review.png)
+![The review page. A row of short lines, one for each changed line, with four standing tall. A red ball rests on the current one.](https://raw.githubusercontent.com/VatsalP117/attention-engine/main/docs/images/review.png)
 
 ## Try it
 
-You need Node 20 or newer and a git repository. Stickout is not on npm yet, so build it once:
+You need Node 20 or newer and git. Go to any project an agent has worked on:
 
 ```sh
-git clone https://github.com/VatsalP117/attention-engine stickout
-cd stickout
-npm install && npm run build && npm link
-```
-
-Then go to any project an agent has worked on:
-
-```sh
-stickout
+npx stickout
 ```
 
 It finds your latest Claude Code or Codex session in that project, compares the files with how they were before it, and opens a page on your computer. You see one thing at a time, seven at most. For each one you either undo it or keep it. If it cannot be undone automatically, Stickout writes the message to paste to your agent.
+
+To have the short command `stickout` everywhere, which the rest of this page uses, run `npm install -g stickout`.
 
 `stickout main` looks at everything since `main` instead.
 
@@ -54,13 +48,13 @@ A question is still answered where the agent asked it. The menu takes you to tha
 
 Tick the box under something that sticks out and it becomes a rule. A rule is a check that runs in code, not a line in a prompt that an agent may forget. Stickout first tries the rule on the change that caused it, and only keeps it if it catches it.
 
-Rules are saved in `.stickout/rules.json`. Commit that file, then run the check in your pipeline to hold every change to them. Until Stickout is on npm, the job has to build it first, the same way as above:
+Rules are saved in `.stickout/rules.json`. Commit that file, then run the check in your pipeline to hold every change to them.
 
 ```yaml
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
-- run: stickout check
+- run: npx --yes stickout check
 ```
 
 If something breaks a rule and you want it anyway, accept it on the review page. That is written to the same file, so your team can see it.

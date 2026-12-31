@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, symlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { put, repo, run, temp } from './repo.ts'
 
@@ -145,4 +145,12 @@ test('check: a broken rules file and a shallow clone are errors, not passes', ()
   put(full, { 'a.txt': '1' }); run(full, 'add', '-A'); run(full, 'commit', '-qm', 'b')
   const shallow = join(full, '..', `sh-${Date.now()}`); execFileSync('git', ['clone', '-q', '--depth', '1', `file://${full}`, shallow])
   const r = cli(shallow, 'check'); assert.equal(r.code, 2); assert.match(r.out, /fetch-depth: 0/)
+})
+
+test('a project reached through a link is protected too', () => {
+  const root = repo({ 'a.sql': 'select 1;\n' }), link = join(temp('stickout-link-'), 'here'); symlinkSync(root, link)
+  say(link, 'let people close their account')
+  assert.equal(bash(link, 'psql -c "DROP TABLE users"').permissionDecision, 'deny')
+  const write = (p: string) => fire(link, 'PreToolUse', { tool_name: 'Write', tool_input: { file_path: join(link, p), content: 'drop table users;\n' } })?.hookSpecificOutput.permissionDecision
+  assert.equal(write('.stickout/rules.json'), 'deny'); assert.equal(write('migrations/2.sql'), 'deny')
 })

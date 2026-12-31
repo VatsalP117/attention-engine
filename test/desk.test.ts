@@ -1,13 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, readdirSync } from 'node:fs'
+import { mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { plist } from '../src/menu.ts'
 import { notesOn } from '../src/desk.ts'
-import { put, repo, temp } from './repo.ts'
+import { put, repo as make, temp, type Files } from './repo.ts'
 
 const BIN = resolve('dist/stickout.mjs'), home = temp('stickout-home-'), desk = join(home, 'desk')
+// Notes go by the real place of a project.
+const repo = (files: Files) => realpathSync(make(files))
 process.env.STICKOUT_HOME = home
 const env = { ...process.env, CODEX_HOME: join(home, 'codex'), CLAUDE_CONFIG_DIR: join(home, 'claude'), STICKOUT_DEBUG: '1' }
 const fire = (root: string, event: string, more: object = {}, id = 's1') =>

@@ -1,6 +1,6 @@
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, relative, isAbsolute } from 'node:path'
+import { basename, dirname, join, relative, isAbsolute } from 'node:path'
 import * as zlib from 'node:zlib'
 import type { Question, Session } from './types.ts'
 
@@ -193,8 +193,15 @@ function codexFiles(root?: string): Found[] {
     }))
 }
 
+/** Where a folder really is, even when part of the way there does not exist yet. */
+function real(path: string): string {
+  try { return realpathSync(path) } catch { const up = dirname(path); return up === path ? path : join(real(up), basename(path)) }
+}
+/** A file's path in the repository. Git knows a project by its real place, but people and agents may reach it through a link. The file itself may be a link, and stays one. */
+export const pathIn = (root: string, path: string) => relative(real(root), join(real(dirname(path)), basename(path))).replaceAll('\\', '/')
+
 export const inside = (root: string, path: string) => {
-  const r = relative(root, path)
+  const r = relative(real(root), real(path))
   return !r.startsWith('..') && !isAbsolute(r)
 }
 

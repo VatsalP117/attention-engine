@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, appendFileSync, rmdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Brief, names } from './brief.ts'
 import { diskText, makeChange, meant, notes, startOf } from './change.ts'
@@ -10,7 +10,7 @@ import { covered, doorsInCommand, doorsInFile, type Door } from './doors.ts'
 import { git, repoRoot, snapshot, tryGit } from './git.ts'
 import { bold, dim } from './print.ts'
 import { broken, recordAsked, rulesFor, settledBy } from './rules.ts'
-import { answersOf, inside, ownWords, readClaude, readCodex } from './sessions.ts'
+import { answersOf, inside, ownWords, pathIn, readClaude, readCodex } from './sessions.ts'
 import { parseShell } from './shell.ts'
 import { change as saveState, load, write, type Memory } from './state.ts'
 import type { Finding } from './types.ts'
@@ -108,7 +108,7 @@ function edited(before: string, input: Json): string {
 type Edit = { path: string; before: string; after: string }
 
 function editsIn(root: string, cwd: string, input: Json): Edit[] {
-  const at = (p: string) => relative(root, isAbsolute(p) ? p : join(cwd, p)).replaceAll('\\', '/')
+  const at = (p: string) => pathIn(root, isAbsolute(p) ? p : join(cwd, p))
   if (typeof input.file_path === 'string') {
     const path = at(input.file_path), before = diskText(root, path) ?? ''
     return [{ path, before, after: edited(before, input) }]

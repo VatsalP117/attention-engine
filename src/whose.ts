@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { EMPTY_TREE, git, tryGit } from './git.ts'
+import { pathIn } from './sessions.ts'
 import type { Session } from './types.ts'
 
 const split = (s: string | null) => (s ?? '').split('\0').filter(Boolean)
@@ -56,7 +57,7 @@ export function onlyTheirs(root: string, known: Known, now: string, s: Session, 
   try {
     const changed = split(git(root, ['diff', '--no-renames', '--name-only', '-z', base, now]))
     if (!changed.length || base === EMPTY_TREE) return { base, left: 0 }
-    const edited = new Set(s.edited.map(p => relative(root, resolve(s.cwd || root, p)).replaceAll('\\', '/')))
+    const edited = new Set(s.edited.map(p => pathIn(root, resolve(s.cwd || root, p))))
     const others = from ? fromOthers(root, from, head, now) : new Set<string>()
     // When the start was recorded, earlier work is in it already. A past commit cannot be checked against the disk.
     const early = (p: string) => !exact && head === 'HEAD' && s.start > 0 && olderThan(root, p, s.start)

@@ -67,7 +67,7 @@ test('text that is not UTF-8 is left alone, and a script keeps its mode', () => 
   const now = Buffer.from("// caf\xe9\napp.get('/a', a)\n", 'latin1'); writeFileSync(join(root, 'r.js'), now); put(root, { 'run.test.js': null })
   const r = new Review(pickChange(root))
   for (const f of r.shown) r.choose(f.id, true, false)
-  assert.ok(readFileSync(join(root, 'r.js')).equals(now)); assert.equal(statSync(join(root, 'run.test.js')).mode & 0o111, 0o111)
+  assert.ok(readFileSync(join(root, 'r.js')).equals(now)); if (process.platform !== 'win32') assert.equal(statSync(join(root, 'run.test.js')).mode & 0o111, 0o111)
 })
 test('a rules file that cannot be read is never replaced', () => {
   const { root } = deleted(); put(root, { '.stickout/rules.json': '<<<<<<< mine\n' })
@@ -84,4 +84,15 @@ test('what was left out is counted', () => {
   put(root, many); const r = new Review(pickChange(root))
   assert.equal(r.shown.length + r.more, 9); assert.ok(r.more > 0)
   assert.match(receipt(r.picked, r.key, [], r.more), /more stood out/); assert.doesNotMatch(receipt(r.picked, r.key, [], r.more), /Nothing/)
+})
+
+test('a file that Git writes with Windows line ends can be undone, and keeps them', () => {
+  const root = repo({ 'x.ts': 'x\n' }), win = (s: string) => s.replaceAll('\n', '\r\n')
+  run(root, 'config', 'core.autocrlf', 'true')
+  const was = "app.get('/a', requireAuth, a)\napp.get('/b', b)\n"
+  put(root, { 'r.js': win(was), 'a.test.ts': win(TEST) }); run(root, 'add', '-A'); run(root, 'commit', '-qm', 'b')
+  put(root, { 'r.js': win(was.replace('requireAuth, ', '')), 'a.test.ts': null })
+  const r = new Review(pickChange(root))
+  assert.deepEqual(r.shown.map(f => r.choose(f.id, true, false).did), ['put-back', 'put-back'])
+  assert.equal(text(root, 'r.js'), win(was)); assert.equal(text(root, 'a.test.ts'), win(TEST))
 })

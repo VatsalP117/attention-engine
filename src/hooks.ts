@@ -11,7 +11,7 @@ import { git, repoRoot, snapshot, tryGit } from './git.ts'
 import { bold, dim } from './print.ts'
 import { broken, recordAsked, rulesFor, settledBy } from './rules.ts'
 import { answersOf, inside, ownWords, pathIn, readClaude, readCodex } from './sessions.ts'
-import { parseShell } from './shell.ts'
+import { fromPowerShell, parseShell, slashed } from './shell.ts'
 import { change as saveState, load, write, type Memory } from './state.ts'
 import type { Finding } from './types.ts'
 import { onlyTheirs } from './whose.ts'
@@ -24,9 +24,9 @@ type Tool = 'claude' | 'codex'
 const COPY = () => join(home(), 'stickout.mjs')
 const FILES: Record<Tool, string> = { claude: '.claude/settings.local.json', codex: '.codex/hooks.json' }
 const EVENTS: [string, string | undefined, number][] = [
-  ['UserPromptSubmit', undefined, 20], ['PreToolUse', 'Bash|Edit|Write|MultiEdit|apply_patch|AskUserQuestion', 15], ['PostToolUse', 'AskUserQuestion', 15], ['Stop', undefined, 60],
+  ['UserPromptSubmit', undefined, 20], ['PreToolUse', 'Bash|PowerShell|Edit|Write|MultiEdit|apply_patch|AskUserQuestion', 15], ['PostToolUse', 'AskUserQuestion', 15], ['Stop', undefined, 60],
 ]
-const ours = (h: Json) => typeof h?.command === 'string' && /stickout\.mjs["']? hook /.test(h.command)
+const ours = (h: Json) => typeof h?.command === 'string' && /stickout\.mjs["']? hook /.test([h.command, ...(Array.isArray(h.args) ? h.args : [])].join(' '))
 
 function readJson(path: string): Json {
   if (!existsSync(path)) return {}
@@ -47,6 +47,14 @@ function without(settings: Json): Json {
 
 const usesCodex = (root: string) => existsSync(join(root, '.codex')) || existsSync(process.env.CODEX_HOME ?? join(homedir(), '.codex'))
 
+/** If anything about Stickout breaks, the agent carries on as if it were not there. */
+export function hookCommand(tool: Tool, copy: string, node = process.execPath, windows = process.platform === 'win32'): { command: string; args?: string[] } {
+  // On Windows, Claude Code may use Git Bash or PowerShell, so it starts Node without either. Codex uses cmd.exe.
+  if (windows) return tool === 'claude' ? { command: node, args: [copy, 'hook', tool] } : { command: `"${node}" "${copy}" hook ${tool} || exit /b 0` }
+  const quote = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
+  return { command: `${quote(node)} ${quote(copy)} hook ${tool} || true` }
+}
+
 export function turnOn(root: string): string {
   // Its own copy, because a copy fetched by npx is cleared away later.
   const self = fileURLToPath(import.meta.url), copy = COPY()
@@ -55,11 +63,8 @@ export function turnOn(root: string): string {
   // Read them all before writing any, so a broken file stops this before it starts.
   const now = tools.map(t => ({ t, path: join(root, FILES[t]), settings: without(readJson(join(root, FILES[t]))) }))
   for (const { t, path, settings } of now) {
-    const quote = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
-    // If anything about Stickout breaks, the agent carries on as if it were not there.
-    const command = `${quote(process.execPath)} ${quote(copy)} hook ${t} || true`
     const hooks: Json = { ...settings.hooks }
-    for (const [event, matcher, timeout] of EVENTS) hooks[event] = [...(hooks[event] ?? []), { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command, timeout }] }]
+    for (const [event, matcher, timeout] of EVENTS) hooks[event] = [...(hooks[event] ?? []), { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', ...hookCommand(t, copy), timeout }] }]
     write(path, JSON.stringify({ ...settings, hooks }, null, 2) + '\n')
     // These hold paths on this computer, so they stay out of the repository.
     if (tryGit(root, ['ls-files', '--error-unmatch', FILES[t]]) === null && tryGit(root, ['check-ignore', '-q', FILES[t]]) === null) {
@@ -124,7 +129,7 @@ const RULE_FILES = /(^|\/)\.stickout\//
 function touchesRules(cmd: string): boolean {
   let dir = ''
   return parseShell(cmd).some(c => {
-    const w = c.words, at = (p: string) => /^\//.test(p) ? p : dir + p, rule = (p: string) => RULE_FILES.test(at(p)) || /(^|\/)\.stickout\/?$/.test(at(p))
+    const w = c.words.map(slashed), at = (p: string) => /^\//.test(p) ? p : dir + p, rule = (p: string) => RULE_FILES.test(at(p)) || /(^|\/)\.stickout\/?$/.test(at(p))
     if (w[0] === 'cd') { dir = `${at(w[1] ?? '').replace(/\/$/, '')}/`; return false }
     const own = w[0] === 'node' ? 1 : 0
     if (/(^|\/)stickout(\.mjs)?$/.test(w[own] ?? '')) return w[own + 1] === 'off' || (w[own + 1] === 'rules' && w.includes('remove'))
@@ -155,11 +160,13 @@ function before(tool: Tool, root: string, input: Json, id: string): Json | null 
     const leaning = (args.questions ?? []).some((q: Json) => (q.options ?? []).some((o: Json) => /\brecommend/i.test(`${o.label} ${o.description}`)) && m.doors?.some(d => !d.answer && (q.options ?? []).some((o: Json) => String(o.label).startsWith(d.door.yes))))
     return waiting && leaning ? deny('Ask this again without recommending an answer. This choice is theirs.') : null
   }
-  const shell = input.tool_name === 'Bash', cwd = input.cwd ?? root
+  const power = input.tool_name === 'PowerShell' || (tool === 'codex' && process.platform === 'win32')
+  const shell = input.tool_name === 'Bash' || input.tool_name === 'PowerShell', cwd = input.cwd ?? root
+  const cmd = power ? fromPowerShell(String(args.command ?? '')) : String(args.command ?? '')
   const edits = shell ? [] : editsIn(root, cwd, args)
-  if (edits.some(e => RULE_FILES.test(e.path)) || (shell && touchesRules(String(args.command ?? ''))))
+  if (edits.some(e => RULE_FILES.test(e.path)) || (shell && touchesRules(cmd)))
     return deny('The rules in .stickout belong to the person, and you cannot change them. Follow them. If one is in the way, say so and let the person decide.')
-  const doors = shell ? doorsInCommand(String(args.command ?? ''), { root, branch: tryGit(root, ['symbolic-ref', '--short', '-q', 'HEAD'])?.trim() }) : edits.flatMap(e => {
+  const doors = shell ? doorsInCommand(cmd, { root, branch: tryGit(root, ['symbolic-ref', '--short', '-q', 'HEAD'])?.trim() }) : edits.flatMap(e => {
     const had = new Set(doorsInFile(e.path, e.before).map(doorId))
     return doorsInFile(e.path, e.after).filter(d => !had.has(doorId(d)))
   })

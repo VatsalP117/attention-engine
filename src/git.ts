@@ -16,7 +16,8 @@ export function tryGit(cwd: string, args: string[]): string | null {
   try { return git(cwd, args) } catch { return null }
 }
 
-export const repoRoot = (cwd: string) => tryGit(cwd, ['rev-parse', '--show-toplevel'])?.trim() ?? null
+/** Git writes C:/a on Windows, where everything else writes C:\\a. */
+export const repoRoot = (cwd: string) => { const at = tryGit(cwd, ['rev-parse', '--show-toplevel'])?.trim(); return at ? resolve(at) : null }
 
 /** Everything on disk right now, as a tree. Uses its own index, so the person's staging area is untouched. */
 export function snapshot(root: string): string {

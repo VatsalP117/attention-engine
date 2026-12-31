@@ -1,6 +1,19 @@
 /** One simple command: its words, what was fed to it, and the command piped into it. */
 export type Cmd = { words: string[]; stdin: string; piped?: Cmd }
 
+/** C:\\a and C:/a, the way Git Bash writes them: /c/a. */
+export const slashed = (path: string) => path.replaceAll('\\', '/').replace(/^([A-Za-z]):(?=\/|$)/, (_, d) => `/${d.toLowerCase()}`)
+
+const PS: [RegExp, string][] = [[/remove-item|ri|rd|rmdir|del|erase/, 'rm'], [/set-location|sl|chdir|push-location|pushd/, 'cd'], [/copy-item|copy|cpi/, 'cp'], [/move-item|move|mi|rename-item|ren|rni/, 'mv'], [/set-content|sc|add-content|ac|clear-content|clc|out-file|new-item|ni|set-item|tee-object/, 'tee'], [/write-output|write/, 'echo'], [/get-content|gc|type/, 'cat']]
+/** PowerShell put the way parseShell reads it. Only good enough to see what a command does, never to run it. */
+export function fromPowerShell(cmd: string): string {
+  let s = cmd.replace(/`\r?\n/g, ' ').replace(/\\(?!["'])/g, '/').replace(/`([^\n])/g, '\\$1').replace(/@(['"])\r?\n([\s\S]*?)\r?\n\1@/g, (_, _q, t) => `'${t.replaceAll("'", '')}'`)
+  s = s.replace(/\$env:(\w+)/gi, '$$$1').replace(/(^|[\s"'=(>])([A-Za-z]):\//g, (_, a, d) => `${a}/${d.toLowerCase()}/`).replace(/\.(exe|cmd|bat)(?=["'\s]|$)/gi, '')
+  for (const [from, to] of PS) s = s.replace(new RegExp(`(^|[|;&\\n({]\\s*)(?:${from.source})(?=\\s|$)`, 'gi'), `$1${to}`)
+  // Its flags are whole words, and can be cut short.
+  return s.replace(/(\s)-(?:literalpath|lp|path|filepath|destination)(?=\s)/gi, '$1').replace(/(\s)-rec\w*/gi, '$1-r').replace(/(\s)-fo(?:r|rc|rce)?(?=\s|$)/gi, '$1-f')
+}
+
 const LEAD = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(', 'sudo', 'time', 'nohup', 'command', 'exec', 'env', 'npx', 'bunx', 'pnpx', '-y', '--yes', '-E'])
 
 /** A fresh temporary folder is the agent's own. */
@@ -62,7 +75,7 @@ export function parseShell(src: string, depth = 0): Cmd[] {
     if (c === '"') {
       open = true
       for (i++; i < src.length && src[i] !== '"'; i++) {
-        if (src[i] === '\\') word += src[++i] ?? ''
+        if (src[i] === '\\') { const to = src[++i] ?? ''; word += /[$`"\\]/.test(to) ? to : to === '\n' ? '' : '\\' + to }
         else if (src[i] === '$' && src[i + 1] === '(') { const e = closing(i + 2), sub = src.slice(i + 2, e); inner.push(sub); word += held(sub); i = e }
         else word += src[i]
       }

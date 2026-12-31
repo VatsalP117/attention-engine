@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Picked } from './change.ts'
 import { detectAll, top } from './detect/index.ts'
@@ -42,7 +42,7 @@ function safePath(root: string, path: string): string | null {
   try { if (lstatSync(full).isSymbolicLink()) return null } catch { /* not there yet */ }
   let dir = dirname(full)
   while (!existsSync(dir)) dir = dirname(dir)
-  return inside(realpathSync(root), realpathSync(dir)) ? full : null
+  return inside(root, dir) ? full : null
 }
 
 function blob(root: string, tree: string, path: string): { data: Buffer; mode: number; link: boolean } | null {

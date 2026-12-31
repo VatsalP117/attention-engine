@@ -81,9 +81,15 @@ function save(root: string, edit: (s: State) => void): State {
 }
 
 export function write(path: string, text: string) {
-  if (existsSync(path)) path = realpathSync(path) // keep a link a link
+  if (existsSync(path)) path = realpathSync.native(path) // keep a link a link
   if (!existsSync(dirname(path))) mkdirSync(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}.tmp`
   writeFileSync(tmp, text)
-  renameSync(tmp, path)
+  for (let i = 0; ; i++) {
+    // On Windows a file cannot be replaced while another program is reading it.
+    try { return renameSync(tmp, path) } catch (e) {
+      if (process.platform !== 'win32' || i > 20) { rmSync(tmp, { force: true }); throw e }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
+    }
+  }
 }

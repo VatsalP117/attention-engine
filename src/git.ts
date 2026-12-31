@@ -48,9 +48,9 @@ export function rawDiff(root: string, from: string, to: string): string {
 
 export const fileAt = (root: string, tree: string, path: string) => tryGit(root, ['show', `${tree}:${path}`])
 
-/** Lines in a tree that match an extended regular expression, in any case. */
+/** Lines in a tree that match an extended regular expression, in any case. Git on macOS does not know \s, and has no word for \b or \w either. */
 export function grepTree(root: string, tree: string, pattern: string, paths: string[] = []): { path: string; line: number; text: string }[] {
-  const out = tryGit(root, ['grep', '-nIiE', '--no-color', '-e', pattern, tree, '--', ...paths])
+  const out = tryGit(root, ['grep', '-nIiE', '--no-color', '-e', pattern.replaceAll('\\s', '[[:space:]]'), tree, '--', ...paths])
   if (!out) return []
   return out.split('\n').filter(Boolean).slice(0, 400).flatMap(row => {
     const m = /^[^:]+:(.+?):(\d+):(.*)$/.exec(row)

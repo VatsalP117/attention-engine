@@ -38,6 +38,18 @@ Before the agent finishes, Stickout checks the whole change once more, because a
 
 Codex needs your permission once. Open Codex in the project and approve the hooks with `/hooks`. `stickout off` removes everything `on` added.
 
+## In your menu bar
+
+```sh
+stickout menu
+```
+
+On a Mac, this puts a small row of lines in your menu bar. It stays grey while nothing needs you. A red ball means an agent is asking you something, or something sticks out. Click to see which project, and to open the review.
+
+It shows projects where you ran `stickout on`, and starts when you log in. It is built on your own Mac, which needs Apple's command line tools (`xcode-select --install`). `stickout menu off` removes it.
+
+A question is still answered where the agent asked it. The menu takes you to that app.
+
 ## Never again
 
 Tick the box under something that sticks out and it becomes a rule. A rule is a check that runs in code, not a line in a prompt that an agent may forget. Stickout first tries the rule on the change that caused it, and only keeps it if it catches it.
@@ -79,6 +91,7 @@ stickout --try-tests --test-command "npx vitest run src/billing"
 | `stickout --second-reader` | Also have Claude look for decisions the agent made without asking |
 | `stickout --try-tests` | Also check whether your tests would notice a mistake in the new code |
 | `stickout on`, `stickout off` | Make agents ask before anything that cannot be undone |
+| `stickout menu`, `stickout menu off` | Show in the macOS menu bar when an agent needs you |
 | `stickout rules` | List your rules, or remove one |
 | `stickout check` | Fail when a change breaks a rule |
 | `stickout receipt` | Print what was decided, ready for a pull request |

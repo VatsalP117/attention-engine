@@ -11,7 +11,7 @@ await build({
   format: 'esm',
   banner: { js: '#!/usr/bin/env node' },
   loader: { '.html': 'text', '.css': 'text', '.woff2': 'base64' },
-  define: { PAGE_JS: JSON.stringify(page.outputFiles[0].text), VERSION: JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version) },
+  define: { MENU_SWIFT: JSON.stringify(readFileSync('src/menu/main.swift', 'utf8')), PAGE_JS: JSON.stringify(page.outputFiles[0].text), VERSION: JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version) },
   logLevel: 'warning',
 })
 chmodSync('dist/stickout.mjs', 0o755)

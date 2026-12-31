@@ -203,4 +203,4 @@ flowchart LR
 
 ### Not in the first version
 
-A menu bar app, Slack and mobile cards, and team features. Mutation testing was on this list and came next, as `stickout --try-tests`. It does not block anything: it reports up to four gaps, and a person decides.
+Slack and mobile cards, and team features. A menu bar app was on this list too, and is now `stickout menu`. Mutation testing was on this list and came next, as `stickout --try-tests`. It does not block anything: it reports up to four gaps, and a person decides.

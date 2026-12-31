@@ -12,6 +12,7 @@
 - [x] Independent review, findings fixed
 - [x] README for users
 - [x] Mutation testing: `stickout --try-tests`
+- [x] Menu bar app for macOS: `stickout menu`
 - [x] Work that was not the agent's is left out where that is certain
 
 ## What was checked
@@ -23,10 +24,12 @@
 
 - **Mutation testing, on real projects:** ufo (vitest), semver (tap), itsdangerous (pytest) and cobra (go test), and small projects with jest, `node --test`, an editable Python install and npm, pnpm, yarn and bun workspaces. Nothing in them was changed, and stopping it halfway leaves nothing behind.
 
+- **macOS:** all tests, and the menu bar app from install to removal, on GitHub's Mac runner. The first run found two bugs: a project reached through a link was not protected, and deleted files that are still imported were missed.
+
 ## Not checked yet
 
 - Codex with a real model, approving the hooks through `/hooks`, and `apply_patch` going through the hook.
-- Windows, and macOS beyond what Node does the same everywhere.
+- Windows.
 - Submodules.
 
 ## Known limits

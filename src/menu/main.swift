@@ -68,6 +68,8 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.watch()
             self?.refresh()
         }
+        // For the pipeline, which has no hand to click with.
+        if CommandLine.arguments.contains("--click"), let n = readNotes().first(where: { $0.state == "sticks" }) { pick(row(n)) }
         if CommandLine.arguments.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.item.button?.performClick(nil) }
         }

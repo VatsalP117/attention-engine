@@ -23,8 +23,14 @@ make site; fire c UserPromptSubmit '{"prompt":"new header"}'
 expect 'Claude is working in site'; shot asking
 # The menu itself, from a second copy that opens it.
 "$app" --show & second=$!; shot menu; kill $second
+# Clicking a finding opens the review, with only what an app started at login has to go by.
+env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$app" --click & third=$!; sleep 6
+pgrep -f 'stickout.mjs --open' > /dev/null || { echo "the review did not open"; exit 1; }
+shot review; kill $third; pkill -f 'stickout.mjs --open' || true
+osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' && shot dark || echo "no dark mode here"
 # Installing again replaces the running one.
 node "$bin" menu > /dev/null; sleep 2; [ "$(pgrep -x Stickout | wc -l)" -eq 1 ]
 node "$bin" menu off; sleep 1
-! pgrep -x Stickout; [ ! -e "$HOME/.stickout/Stickout.app" ]; [ ! -e "$HOME/Library/LaunchAgents/dev.stickout.menu.plist" ]
+if pgrep -x Stickout; then echo "still running"; exit 1; fi
+[ ! -e "$HOME/.stickout/Stickout.app" ]; [ ! -e "$HOME/Library/LaunchAgents/dev.stickout.menu.plist" ]
 echo "All good."
